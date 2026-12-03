@@ -1393,7 +1393,7 @@ fails = 0
 
 def denoise(job):
     nuke.scriptClear()
-    nuke.nodePaste(job["template"])
+    nuke.scriptOpen(job["template"])
     reads = [n for n in nuke.allNodes("Read")]
     writes = [n for n in nuke.allNodes("Write")]
     if len(reads) != 1 or len(writes) != 1:
@@ -1404,6 +1404,10 @@ def denoise(job):
     r["file"].fromUserText("%s %d-%d" % (job["src"], a, b))
     w["file"].setValue(job["dst"])
     w["create_directories"].setValue(True)
+    for tc in nuke.allNodes("AddTimeCode"):
+        if job.get("tc"):
+            tc["startcode"].setValue(job["tc"])
+            tc["frame"].setValue(job["tc_frame"])
     nuke.root()["first_frame"].setValue(a)
     nuke.root()["last_frame"].setValue(b)
     nk = os.path.splitext(job["dst"].replace("%04d", "").replace("####", ""))[0].rstrip("._-") + ".nk"
@@ -1493,7 +1497,8 @@ def write_batch(tasks, settings, workdir):
         a, b = t.extra["range"]
         jobs.append({"type": "denoise", "label": "{} {}".format(t.clip["clip"], t.clip["track"]),
                      "template": t.extra["template"], "src": filename_pattern(t.clip["media"]),
-                     "dst": t.target, "first": a, "last": b})
+                     "dst": t.target, "first": a, "last": b,
+                     "tc": t.clip.get("start_tc") or "", "tc_frame": t.clip["media"].first})
     for t in tasks:
         if t.problem or t.extra.get("pid") != "nuke" or not preset(settings, "nuke").get("shotsetup"):
             continue
@@ -1706,7 +1711,7 @@ def _ui_row_preset(ui, p):
     rows = [ui.HGroup({"Weight": 0}, row)]
     if pid == "denoise":
         rows.append(ui.HGroup({"Weight": 0}, [
-            ui.HGap(160, 0), ui.Label({"Text": "Neat-Vorlage (.nk mit Read, Neat, Write)", "Weight": 0}),
+            ui.HGap(160, 0), ui.Label({"Text": "Neat-Vorlage (.nk mit einem Read und einem Write)", "Weight": 0}),
             ui.LineEdit({"ID": "template_denoise", "Text": p.get("template", ""), "Weight": 1})]))
     if pid == "nuke":
         rows.append(ui.HGroup({"Weight": 0}, [
