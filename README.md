@@ -68,8 +68,10 @@ Nachgebaut nach deinen Nuke-Studio-Presets. Die Projektwurzel wird aus dem Clip-
 
 Passend zu deinem Nuke-Studio-Setup (OCIO ACES 2.0, VFX-EXRs in ACES2065-1, Review in Rec.709 SDR 100 nits):
 
-* **VFX Farbe Setup** stellt das offene Projekt um: Color Science ACEScct, ACES 2.0,
-  Input Transform "No Input Transform" (Material ist schon ACES2065-1), Output Transform Rec.709.
+* **VFX Farbe Setup** setzt im offenen Projekt ACES 2.0,
+  Input Transform "No Input Transform" (Material ist schon ACES2065-1) und Output Transform Rec.709.
+  Die Color Science "DaVinci ACEScct" musst du vorher einmal von Hand setzen: Der Wechsel per Skript
+  hat Resolve 21.1 im Test abstürzen lassen, deshalb macht das Skript ihn bewusst nicht.
   Jeder Wert wird zurückgelesen, das Popup zeigt, was geklappt hat.
 * **VFX Farbe als Standard speichern**: Projekt einmal von Hand perfekt einstellen, dann ausführen.
   Ab dann setzt "VFX Farbe Setup" in jedem neuen Projekt genau diese Werte.

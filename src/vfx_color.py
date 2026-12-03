@@ -15,9 +15,12 @@ import os
 
 from vfx_versions_core import Report, get_resolve, show_popup  # BUILD:STRIP
 
-# Reihenfolge ist wichtig: erst Color Science, dann ACES-Version, dann Transforms
+# Color Science wird NICHT per Skript umgestellt: Der Wechsel per SetSettings hat Resolve 21.1
+# im Test abstuerzen lassen. Das Skript arbeitet nur in Projekten, die schon auf ACEScct/ACEScc stehen.
+ACES_MODES = ("acescct", "acescc")
+NEVER_SET = ("colorScienceMode",)
+
 COLOR_TARGET = [
-    ("colorScienceMode", ["acescct"]),
     ("acesVersion", ["aces_2.0", "aces_2", "ACES 2.0", "2.0"]),
     ("colorAcesIDT", ["No Input Transform", "ACES2065-1", "None"]),
     ("colorAcesODT", ["Rec.709 (ACES 2.0 SDR 100 nits)", "Rec.709 - SDR 100 nits", "Rec.709 100 nits",
@@ -73,6 +76,14 @@ def apply_color(project, report, target=None):
         target = [(k, [saved[k]]) for k in order if k in saved and saved[k] not in (None, "")]
     elif target is None:
         target = COLOR_TARGET
+    mode = str(_get(project, "colorScienceMode") or "")
+    if mode.lower() not in ACES_MODES:
+        report.errors.append("Color Science ist '{}', nicht ACEScct.".format(mode or "?"))
+        report.info.append("Bitte einmal von Hand umstellen: File > Project Settings > Color Management >\n"
+                           "Color Science 'DaVinci ACEScct', speichern, dann dieses Skript erneut ausfuehren.\n"
+                           "(Das Skript stellt die Color Science absichtlich nicht selbst um, Resolve stuerzt dabei ab.)\n")
+        return
+    target = [(k, c) for k, c in target if k not in NEVER_SET]
     for key, candidates in target:
         before = _get(project, key)
         if before is not None and str(before).lower() in [str(c).lower() for c in candidates[:1]]:

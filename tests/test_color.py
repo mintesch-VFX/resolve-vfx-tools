@@ -61,12 +61,17 @@ def main():
     p = ColorProject()
     g = {"resolve": R(p)}
     r = vc.run_color(g, "apply")
-    check(p.s["colorScienceMode"] == "acescct" and p.s["acesVersion"] == "aces_2.0", "ACEScct und ACES 2.0 gesetzt")
+    check(p.s["colorScienceMode"] == "davinciYRGB" and p.s["acesVersion"] == "aces_1.3" and r.errors,
+          "YRGB-Projekt: Color Science wird nicht angefasst, nur Hinweis")
+    p.s["colorScienceMode"] = "acescct"  # Min stellt von Hand um
+    r = vc.run_color(g, "apply")
+    check(p.s["acesVersion"] == "aces_2.0", "ACES 2.0 gesetzt")
     check(p.s["colorAcesIDT"] == "No Input Transform", "Input Transform: No Input Transform (ACES2065-1 EXRs)")
     check(p.s["colorAcesODT"] == "Rec.709" and not r.errors, "Output: Rec.709 ueber Ausweich-Schreibweise gefunden")
     r = vc.run_color(g, "save")
     check(os.path.isfile(vc.standard_file()), "Standard gespeichert")
     p2 = ColorProject()
+    p2.s["colorScienceMode"] = "acescct"
     r = vc.run_color({"resolve": R(p2)}, "apply")
     check(p2.s == {**p.s}, "Neues Projekt bekommt exakt den gespeicherten Standard")
     print("\n{} Fehler".format(check.failed))
