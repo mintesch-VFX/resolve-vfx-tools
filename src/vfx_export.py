@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from vfx_versions_core import *  # noqa: F401,F403  BUILD:STRIP
-from vfx_versions_core import ResolveSession, Report, find_versions, last_version_token, show_popup, get_resolve  # BUILD:STRIP
+from vfx_versions_core import ResolveSession, Report, find_versions, display_name, show_popup, get_resolve  # BUILD:STRIP
 
 # --------------------------------------------------------------------------------------
 # Einstellungen Export
@@ -62,13 +62,8 @@ def project_root_for(media_dir):
 
 
 def clip_name_for(media):
-    """{clip} wie in Nuke Studio: Versionsordner (JPT_0001_030_v02), sonst Dateiname ohne Frame."""
-    folder = os.path.basename(os.path.normpath(media.dir))
-    if last_version_token(folder):
-        return folder
-    if media.is_sequence:
-        return media.prefix.rstrip("._- ") or folder
-    return os.path.splitext(media.filename)[0]
+    """{clip} wie in Nuke Studio."""
+    return display_name(media)
 
 
 def fill(template, root, clip, today=None):
@@ -103,20 +98,7 @@ def copy_commands(media, dest, mode="full", left=0, duration=0, handles=0):
 
 def _export_items(session):
     """Markierte Videoclips, sonst alle versionierten VFX-Clips der Timeline."""
-    tl = session.timeline
-    try:
-        selected = [i for i in (tl.GetSelectedClips() or []) if session._is_video(i)]
-    except Exception:
-        selected = []
-    if selected:
-        return selected, "markierte Clips"
-    out = []
-    for item in session.items_for_scope("all"):
-        mpi = session.current_mpi(item)
-        media = session._media_of_item(mpi) if mpi else None
-        if media is not None and find_versions(media):
-            out.append(item)
-    return out, "alle VFX-Clips der Timeline"
+    return session.vfx_items()
 
 
 def _sorted(items):

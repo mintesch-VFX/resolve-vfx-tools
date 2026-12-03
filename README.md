@@ -97,3 +97,9 @@ Falls die Skripte dort nicht auftauchen, sag Bescheid, dann bauen wir eine ander
 
 * Logik nur in `src/vfx_versions_core.py` ändern, dann `python build.py` (erzeugt `dist/Utility/*.py`).
 * Offline-Tests mit echter Ordnerstruktur und nachgebauter Resolve-API: `python tests/test_versions.py` und `python tests/test_export.py`
+
+## Wipe und Clipnamen
+
+- **VFX Wipe an-aus**: schneidet bei den markierten Clips (sonst bei allen VFX-Clips der Timeline) die rechte Haelfte weg (Inspector > Cropping > Crop Right). Links laeuft die VFX-Version, rechts die Plate auf der Spur darunter, beides synchron und auf jeder Seite mit Zoom. Nochmal ausfuehren schaltet zurueck. Anteil ueber `WIPE_FRACTION`.
+- **VFX Clipnamen (ganze Timeline)**: benennt alle Timeline-Clips wie in Nuke Studio, also `JPT_0001_030_v02` statt `JPT_0001_030_v02.[1001-1100].exr`. Media-Pool-Clips und Dateien bleiben unveraendert.
+- Beim Versionieren wird der Clipname automatisch mitgezogen (`RENAME_CLIPS`).

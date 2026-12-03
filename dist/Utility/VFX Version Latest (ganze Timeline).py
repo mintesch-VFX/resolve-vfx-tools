@@ -42,6 +42,12 @@ SHOW_SUCCESS_POPUP = False
 # Clips ueberspringen, wenn die neue Version den geschnittenen Bereich nicht abdeckt
 SKIP_IF_NOT_COVERED = True
 
+# Timeline-Clip beim Versionieren umbenennen: JPT_0001_030_v02 statt JPT_0001_030_v02.[1001-1100].exr
+RENAME_CLIPS = True
+
+# Wipe: so viel vom VFX-Clip wird rechts weggeschnitten (0.5 = halbes Bild), darunter liegt die Plate
+WIPE_FRACTION = 0.5
+
 VERSION_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])(?P<v>[vV])(?P<num>\d+)(?![0-9])")
 FRAME_RE = re.compile(r"^(?P<prefix>.*?)(?P<frame>\d+)(?P<ext>\.[A-Za-z0-9]+)$")
 RANGE_RE = re.compile(r"[\[\(]\d+\s*-\s*\d+[\]\)]")
@@ -198,6 +204,21 @@ def identify_media(directory, filename):
     if best:
         return best
     return seqs[0] if len(seqs) == 1 else None
+
+
+def display_name(media):
+    """Clipname wie in Nuke Studio: Versionsordner (JPT_0001_030_v02), sonst Dateiname ohne Frames/Endung."""
+    folder = os.path.basename(os.path.normpath(media.dir))
+    if last_version_token(folder):
+        return folder
+    if media.is_sequence:
+        return media.prefix.rstrip("._- ") or folder
+    return os.path.splitext(media.filename)[0]
+
+
+def wipe_width(timeline_width, fraction=None):
+    fraction = WIPE_FRACTION if fraction is None else fraction
+    return float(int(round(float(timeline_width) * fraction)))
 
 
 def shot_name(media):
@@ -526,6 +547,8 @@ class ResolveSession(object):
         else:
             ok, note = self._apply_take(item, new_mpi, start, end,
                                         target.media.first if target.media.is_sequence else 0)
+        if ok and RENAME_CLIPS:
+            self._rename(item, display_name(target.media))
         msg = "{} -> v{:02d}".format(label, target.number)
         if note:
             msg += " ({})".format(note)
@@ -602,6 +625,78 @@ class ResolveSession(object):
             note += ", wirkt auf {} Verwendungen".format(usage)
         return bool(ok), note
 
+    @staticmethod
+    def _rename(item, name):
+        try:
+            if item.GetName() != name:
+                return bool(item.SetName(name))
+        except Exception:
+            return False
+        return True
+
+    def media_of(self, item):
+        mpi = self.current_mpi(item)
+        return self._media_of_item(mpi) if mpi else None
+
+    def vfx_items(self):
+        """Markierte Videoclips, sonst alle versionierten VFX-Clips der Timeline."""
+        try:
+            selected = [i for i in (self.timeline.GetSelectedClips() or []) if self._is_video(i)]
+        except Exception:
+            selected = []
+        if selected:
+            return selected, "markierte Clips"
+        out = []
+        for item in self.items_for_scope("all"):
+            media = self.media_of(item)
+            if media is not None and find_versions(media):
+                out.append(item)
+        return out, "alle VFX-Clips der Timeline"
+
+    def name_item(self, item, report):
+        media = self.media_of(item)
+        if media is None:
+            return
+        new = display_name(media)
+        old = item.GetName()
+        if old == new:
+            report.skipped.append("{}: schon richtig".format(new))
+        elif self._rename(item, new):
+            report.done.append("{} -> {}".format(old, new))
+        else:
+            report.errors.append("{}: Umbenennen fehlgeschlagen".format(old))
+
+    def wipe(self, report):
+        items, scope = self.vfx_items()
+        if not items:
+            report.info.append("Keine VFX-Clips gefunden. Clips markieren oder VFX-Versionen in die Timeline legen.")
+            return
+        width = int(self.timeline.GetSetting("timelineResolutionWidth") or 1920)
+        crop = wipe_width(width)
+
+        def cropped(i):
+            try:
+                return float(i.GetProperty("CropRight") or 0) > 0
+            except Exception:
+                return False
+
+        turn_on = not any(cropped(i) for i in items)
+        value = crop if turn_on else 0.0
+        report.headings = ("Wipe an" if turn_on else "Wipe aus", "Uebersprungen")
+        for item in items:
+            if self._is_locked(item):
+                report.skipped.append("{}: Spur gesperrt".format(item.GetName()))
+                continue
+            ok = False
+            try:
+                ok = item.SetProperty("CropRight", value)
+            except Exception:
+                ok = False
+            if not ok and hasattr(item, "SetProperties"):
+                ok = item.SetProperties({"CropRight": value})
+            (report.done if ok else report.errors).append(item.GetName())
+        report.info.append("Auswahl: {}\n".format(scope))
+
     def status_item(self, item, report):
         mpi = self.current_mpi(item)
         if mpi is None:
@@ -669,7 +764,7 @@ def show_popup(g, title, text):
 
 
 TITLES = {"up": "VFX Version hoch", "down": "VFX Version runter", "latest": "VFX neueste Version",
-          "status": "VFX Versionsstatus"}
+          "status": "VFX Versionsstatus", "names": "VFX Clipnamen", "wipe": "VFX Wipe"}
 
 
 def run(g, action, scope="auto"):
@@ -677,10 +772,14 @@ def run(g, action, scope="auto"):
     report = Report(title, ("Veraltet", "Aktuell") if action == "status" else ("Geaendert", "Uebersprungen"))
     try:
         session = ResolveSession(get_resolve(g))
-        items = session.items_for_scope(scope)
+        items = [] if action == "wipe" else session.items_for_scope(scope)
+        if action == "wipe":
+            session.wipe(report)
         for item in items:
             try:
-                if action == "status":
+                if action == "names":
+                    session.name_item(item, report)
+                elif action == "status":
                     session.status_item(item, report)
                 else:
                     session.version_item(item, action, report)
@@ -688,7 +787,7 @@ def run(g, action, scope="auto"):
                 report.errors.append("{}: {}".format(_safe_name(item), exc))
     except Exception as exc:
         report.errors.append(str(exc))
-    quiet = (action != "status" and not report.errors and report.done and not SHOW_SUCCESS_POPUP
+    quiet = (action not in ("status", "names") and not report.errors and report.done and not SHOW_SUCCESS_POPUP
              and not any("Achtung" in d for d in report.done))
     if quiet:
         print("[{}]\n{}".format(title, report.text()))

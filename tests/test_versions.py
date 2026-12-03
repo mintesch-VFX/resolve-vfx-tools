@@ -105,9 +105,21 @@ class FakeItem(object):
         self.name, self.mpi, self.left, self.dur, self.track = name, mpi, left, duration, track
         self.takes = []
         self.sel = 0
+        self.props = {"CropRight": 0.0}
 
     def GetName(self):
         return self.name
+
+    def SetName(self, name):
+        self.name = name
+        return True
+
+    def GetProperty(self, key=None):
+        return dict(self.props) if key is None else self.props.get(key)
+
+    def SetProperty(self, key, value):
+        self.props[key] = value
+        return True
 
     def GetTrackTypeAndIndex(self):
         return ["video", self.track]
@@ -177,6 +189,9 @@ class FakeTimeline(object):
 
     def GetIsTrackLocked(self, t, i):
         return i in self.locked
+
+    def GetSetting(self, key):
+        return {"timelineResolutionWidth": "3840"}.get(key)
 
 
 class FakeProject(object):
@@ -281,6 +296,7 @@ def main():
         vb = [f for f in pool.root.subs if f.GetName() == "VFX Versions"]
         check(vb and [f.GetName() for f in vb[0].subs] == ["JPT_0001_030"], "Bin 'VFX Versions/JPT_0001_030' (Shotname, nicht OUT)")
         check(i30.GetTakeByIndex(2)["startFrame"] == 1009, "AddTake mit echter Frame-Nummer 1009 wie Resolve")
+        check(i30.GetName() == "JPT_0001_030_v02", "Clipname nach Up: JPT_0001_030_v02 ohne Frames und .exr")
 
         r = core.run(g, "up")
         check(i30.GetTakesCount() == 2 and r.skipped and "deckt" in r.skipped[0], "Up auf v03 uebersprungen (zu kurz)")
@@ -311,6 +327,21 @@ def main():
 
         r = core.run(g, "latest", "all")
         check(not r.errors, "Latest ganze Timeline ohne Fehler")
+
+        i40.name = "JPT_0001_040_v10_[1001-1050].exr"
+        r = core.run(g, "names", "all")
+        check(i40.GetName() == "JPT_0001_040_v10" and imov.GetName() == "SH010_comp_v003",
+              "Clipnamen ganze Timeline: ohne Frames, ohne Endung")
+
+        r = core.run(g, "wipe")
+        check(i30.props["CropRight"] == 1920.0 and i40.props["CropRight"] == 1920.0 and imov.props["CropRight"] == 1920.0,
+              "Wipe an: alle VFX-Clips rechts halb weggeschnitten (3840/2)")
+        r = core.run(g, "wipe")
+        check(i30.props["CropRight"] == 0.0 and i40.props["CropRight"] == 0.0, "Wipe aus: Crop wieder 0")
+        tl.selected = [i40]
+        r = core.run(g, "wipe")
+        check(i40.props["CropRight"] == 1920.0 and i30.props["CropRight"] == 0.0, "Wipe nur fuer markierten Clip")
+        tl.selected = []
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("\n{} Fehler".format(check.failed))
