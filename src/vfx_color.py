@@ -23,7 +23,7 @@ NEVER_SET = ("colorScienceMode",)
 COLOR_TARGET = [
     ("acesVersion", ["aces_2.0", "aces_2", "ACES 2.0", "2.0"]),
     ("colorAcesIDT", ["No Input Transform", "ACES2065-1", "None"]),
-    ("colorAcesODT", ["Rec.709 (ACES 2.0 SDR 100 nits)", "Rec.709 - SDR 100 nits", "Rec.709 100 nits",
+    ("colorAcesODT", ["Rec.709 BT.1886", "Rec.709 (ACES 2.0 SDR 100 nits)", "Rec.709 - SDR 100 nits", "Rec.709 100 nits",
                       "Rec.709 (D65)", "Rec.709", "Rec.1886 Rec.709 - Display"]),
 ]
 
