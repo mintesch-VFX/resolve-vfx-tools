@@ -64,6 +64,20 @@ Nachgebaut nach deinen Nuke-Studio-Presets. Die Projektwurzel wird aus dem Clip-
   Schon kopierte, unveränderte Dateien werden beim zweiten Mal übersprungen.
 * Standard ist die ganze Sequenz. `DELIVERY_MODE = "cut"` kopiert nur Schnittbereich plus `DELIVERY_HANDLES`.
 
+## Farbmanagement
+
+Passend zu deinem Nuke-Studio-Setup (OCIO ACES 2.0, VFX-EXRs in ACES2065-1, Review in Rec.709 SDR 100 nits):
+
+* **VFX Farbe Setup** stellt das offene Projekt um: Color Science ACEScct, ACES 2.0,
+  Input Transform "No Input Transform" (Material ist schon ACES2065-1), Output Transform Rec.709.
+  Jeder Wert wird zurückgelesen, das Popup zeigt, was geklappt hat.
+* **VFX Farbe als Standard speichern**: Projekt einmal von Hand perfekt einstellen, dann ausführen.
+  Ab dann setzt "VFX Farbe Setup" in jedem neuen Projekt genau diese Werte.
+* **VFX Farbe anzeigen** listet die aktuellen Werte, ändert nichts.
+
+Plates, die nicht ACES2065-1 sind (z.B. ARRI LogC4), bekommen ihren Input Transform per Rechtsklick im Media Pool
+(ACES Input Transform), damit die VFX-EXRs unverändert bleiben.
+
 ## Installation
 
 `install.bat` doppelklicken. Kopiert die Skripte nach

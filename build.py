@@ -22,6 +22,12 @@ SCRIPTS = {
                                   "markierte Clips, sonst alle VFX-Clips der Timeline"),
     "VFX Export EXR Delivery.py": (["vfx_versions_core", "vfx_export"], "run_export(globals(), 'delivery')",
                                    "markierte Clips, sonst alle VFX-Clips der Timeline"),
+    "VFX Farbe Setup.py": (["vfx_versions_core", "vfx_color"], "run_color(globals(), 'apply')",
+                           "aktuelles Projekt: ACES 2.0, ACEScct, Output Rec.709 SDR"),
+    "VFX Farbe als Standard speichern.py": (["vfx_versions_core", "vfx_color"], "run_color(globals(), 'save')",
+                                            "speichert die Farbeinstellungen des aktuellen Projekts als Standard"),
+    "VFX Farbe anzeigen.py": (["vfx_versions_core", "vfx_color"], "run_color(globals(), 'show')",
+                              "zeigt die Farbeinstellungen des aktuellen Projekts, aendert nichts"),
 }
 
 HEADER = '''# -*- coding: utf-8 -*-
