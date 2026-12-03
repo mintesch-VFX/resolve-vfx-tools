@@ -1,0 +1,177 @@
+# -*- coding: utf-8 -*-
+"""Offline-Tests fuer das Fenster VFX Export (Planung, Tokens, Nuke-Skript, Batch).
+Nachgebaut: JPT_0016_010 wie in Mins v00 aus Nuke Studio. Aufruf: python tests/test_exportwin.py"""
+import os
+import shutil
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+import test_versions as tv  # noqa: E402
+import vfx_exportwin as xw  # noqa: E402
+
+check = tv.check
+
+
+class Item(tv.FakeItem):
+    def __init__(self, name, mpi, left, duration, start, track, props=None):
+        tv.FakeItem.__init__(self, name, mpi, left, duration, track)
+        self.start = start
+        self.uid = tv._next_uid()
+        self.exported = []
+
+    def GetStart(self, subframe=False):
+        return float(self.start)
+
+    def GetUniqueId(self):
+        return self.uid
+
+    def ExportFrame(self, offset, opts):
+        self.exported.append((offset, opts))
+        open(opts["filePath"], "w").close()
+        return {"success": True}
+
+
+class MPI(tv.FakeMPI):
+    def GetClipProperty(self, key=None):
+        props = tv.FakeMPI.GetClipProperty(self)
+        props.update({"Resolution": "6560x3100", "Start TC": "00:00:41:02"})
+        return props if key is None else props.get(key, "")
+
+
+class Timeline(tv.FakeTimeline):
+    names = {1: "BG_denoise", 2: "BG", 3: "FG", 4: "VFX"}
+
+    def GetTrackName(self, t, i):
+        return self.names.get(i, "")
+
+    def GetSetting(self, key):
+        return {"timelineResolutionWidth": "3840", "timelineFrameRate": "24"}.get(key)
+
+
+def seq_mpi(d, prefix, ext, a, b):
+    return MPI(d, "{}[{}-{}]{}".format(prefix, a, b, ext), a, b)
+
+
+def main():
+    tmp = tempfile.mkdtemp()
+    try:
+        root = os.path.join(tmp, "JACKPOT")
+        shot = os.path.join(root, "SCENES", "JPT_0016_010")
+        cam = os.path.join(root, "IN", "VFX_Plates", "JPT_0016_010")
+        tv.touch_seq(cam, "A001C003_250820_R1AB.", ".exr", 986, 1143)
+        vfx = os.path.join(shot, "OUT", "JPT_0016_010_v03")
+        tv.touch_seq(vfx, "JPT_0016_010_v03_", ".exr", 1001, 1128)
+        os.makedirs(os.path.join(root, "NK"))
+        open(os.path.join(root, "NK", "denoise_vorlage.nk"), "w").close()
+
+        # Namen
+        check(xw.clean_clip_name("JPT_0016_010_BG.[0986-1143].exr") == "JPT_0016_010_BG", "Clipname ohne Frames/Endung")
+        check(xw.shot_for("JPT_0016_010_v03", vfx, ["BG", "BG_denoise", "VFX"]) == "JPT_0016_010", "Shot aus VFX-Clip")
+        check(xw.shot_for("JPT_0016_010_BG_denoise", "", ["BG", "BG_denoise"]) == "JPT_0016_010", "Shot ohne _BG_denoise")
+        check(xw.shot_for("JPT_0016_010_BG", "", ["BG", "BG_denoise"]) == "JPT_0016_010", "Shot ohne _BG")
+        check(xw.shot_for("A001C003_250820_R1AB", cam, ["BG"]) == "JPT_0016_010", "Kameraname: Shot aus Ordner")
+        check(xw.shot_for("A001C003", "X:/JACKPOT/SCENES/JPT_0001_010/FOOTAGE/A001C003", []) == "JPT_0001_010",
+              "Kameraname: Shot aus SCENES-Ordner")
+        p, miss = xw.fill_tokens("{projectroot}/OUT/{DD}-{MM}-{YYYY}_x/{clip}.mov",
+                                 xw.context_for({"root": "X:/J", "clip": "c", "shot": "s", "track": "t", "media": None}))
+        check(p.startswith("X:/J/OUT/") and p.endswith("_x/c.mov") and not miss, "Tokens mit Datum")
+        p, miss = xw.fill_tokens("{projectroot}/{bogus}", {"projectroot": "X:"})
+        check(miss == ["bogus"], "unbekanntes Token gemeldet")
+        check(xw.frame_file("a/b_####.exr", 7) == "a/b_0007.exr" and xw.frame_file("a/b.%04d.exr", 1001) == "a/b.1001.exr",
+              "Framepfade aus #### und %04d")
+
+        # Timeline wie JACKPOT: V4 VFX, V2 BG, V1 BG_denoise, Schnitt 128 Frames, Plate mit 15 Handles
+        m_cam = seq_mpi(cam, "A001C003_250820_R1AB.", ".exr", 986, 1143)
+        m_vfx = seq_mpi(vfx, "JPT_0016_010_v03_", ".exr", 1001, 1128)
+        i_vfx = Item("JPT_0016_010_v03", m_vfx, 0, 128, 86400, 4)
+        i_bg = Item("JPT_0016_010_BG", m_cam, 15, 128, 86400, 2)
+        i_dn = Item("JPT_0016_010_BG_denoise", m_cam, 15, 128, 86400, 1)
+        tl = Timeline({1: [i_dn], 2: [i_bg], 3: [], 4: [i_vfx]})
+        pool = tv.FakePool()
+        project = tv.FakeProject(tl, pool)
+        session = xw.ResolveSession(tv.FakeResolve(project))
+        settings = xw.merge_settings({"projectroot": root.replace("\\", "/")})
+        for pid in ("copy", "denoise", "nuke", "thumbs"):
+            xw.preset(settings, pid)["on"] = True
+        clips, all_clips, scope = xw.collect_clips(session, settings)
+        check(len(clips) == 3 and "ganze Timeline" in scope, "ohne Auswahl: ganze Timeline")
+        check({c["shot"] for c in clips} == {"JPT_0016_010"}, "alle Clips Shot JPT_0016_010")
+        tasks = xw.plan(clips, dict(settings, _all_clips=all_clips))
+        kinds = sorted(t.extra["pid"] for t in tasks)
+        check(kinds == ["copy", "denoise", "nuke", "thumbs"], "BG: Copy, Denoise, Thumb; ein Nuke-Skript pro Shot: " + str(kinds))
+        cp = next(t for t in tasks if t.extra["pid"] == "copy")
+        check(cp.target.endswith("SCENES/JPT_0016_010/FOOTAGE/JPT_0016_010_BG/A001C003_250820_R1AB.%04d.exr"),
+              "Copy-Ziel wie 00_EXR_copy: " + cp.target)
+        check(cp.extra["range"] == (1001, 1128), "Copy: nur Schnitt, keine Handles")
+        dn = next(t for t in tasks if t.extra["pid"] == "denoise")
+        check(dn.extra["range"] == (993, 1136) and "_BG_denoise/" in dn.target, "Denoise: Schnitt +8 Handles, Ordner _BG_denoise")
+        check(dn.problem is None, "Denoise-Vorlage gefunden")
+        nk = next(t for t in tasks if t.extra["pid"] == "nuke")
+        check(nk.target.endswith("SCENES/JPT_0016_010/NK/JPT_0016_010_comp_v01.nk"), "nk-Name wie Preset 02")
+        check([r["clip"]["track"] for r in nk.extra["reads"]] == ["VFX", "BG", "BG_denoise"], "Reads oben nach unten")
+        reads = {r["clip"]["track"]: r for r in nk.extra["reads"]}
+        check(reads["BG"]["path"].endswith("FOOTAGE/JPT_0016_010_BG/A001C003_250820_R1AB.%04d.exr")
+              and reads["BG"]["range"] == (1001, 1128), "BG-Read zeigt auf die Kopie")
+        check("FOOTAGE/JPT_0016_010_BG_denoise/" in reads["BG_denoise"]["path"]
+              and reads["BG_denoise"]["range"] == (993, 1136), "BG_denoise-Read zeigt auf den Denoise")
+        check(reads["VFX"]["path"].endswith("OUT/JPT_0016_010_v03/JPT_0016_010_v03_%04d.exr"), "VFX-Read Original")
+
+        text = xw.nuke_script(nk, settings, 24)
+        check("name BG_HiddenOUT" in text and "name BG_denoise_HiddenOUT" in text and "VFX_HiddenOUT" not in text,
+              "HiddenOUT nur fuer BG und BG_denoise")
+        check("label \"<center>JPT_0016_010_Render\"" in text, "Render-Backdrop fuer ShotSetup")
+        check(text.count("TimeClip {") == 3 and "name AddTimeCode1" in text and "name Write_exr" in text
+              and "name Viewer1" in text, "TimeClips, AddTimeCode1, Write_exr, Viewer1 wie v00")
+        check("OUT/JPT_0016_010_v01/JPT_0016_010_v01_####.exr" in text and "dw_compression_level 150" in text,
+              "Write wie Preset 02 (DWAA 150)")
+        # Frame-Zuordnung: Quelle 1001 liegt auf 1001
+        bg_block = text.split("FOOTAGE/JPT_0016_010_BG/")[1].split("}")[0]
+        check("frame 1001" in bg_block and "first 1001" in bg_block, "BG-Kopie 1001-1128 startet bei 1001")
+        dn_block = text.split("FOOTAGE/JPT_0016_010_BG_denoise/")[1].split("}")[0]
+        check("frame 993" in dn_block, "Denoise ab 993 startet bei 993 (Quelle 1001 = 1001)")
+        check("startcode 00:00:41:02" in text and 'format "6560 3100 0 0 6560 3100 1 "' in text, "Timecode und Format")
+
+        # Ausfuehren: .nk schreiben, Thumbnail, Batch
+        report = xw.execute(session, tasks, dict(settings, _all_clips=all_clips), launch=False)
+        check(os.path.isfile(nk.target), ".nk geschrieben")
+        check(i_bg.exported and i_bg.exported[0][1]["maxDimension"] == 480, "Thumbnail 480 vom BG-Clip")
+        bat = [d for d in report.done if d.startswith("Hintergrund")]
+        check(bat and "1 Kopien, 2 Nuke-Jobs" in bat[0], "Batch: 1 Kopie, Denoise + ShotSetup: " + str(bat))
+        batfile = bat[0].split("(")[-1].rstrip(")")
+        body = open(batfile, encoding="utf-8").read()
+        check(body.index("robocopy") < body.index("-t "), "erst kopieren, dann Nuke")
+        check(body.count("A001C003_250820_R1AB.") >= 128, "128 Frames in der Kopierliste")
+        jobs = open(os.path.join(os.path.dirname(batfile), "nuke_jobs.json"), encoding="utf-8").read()
+        check(jobs.index('"denoise"') < jobs.index('"shotsetup"'), "Denoise vor ShotSetup (Analyze braucht Frames)")
+
+        # nicht ueberschreiben
+        tasks2 = xw.plan(clips, dict(settings, _all_clips=all_clips))
+        nk2 = next(t for t in tasks2 if t.extra["pid"] == "nuke")
+        check(nk2.problem and "nicht ueberschrieben" in nk2.problem, "vorhandene .nk wird nicht ueberschrieben")
+
+        # Auswahl + Spurfilter
+        tl.selected = [i_vfx]
+        xw.preset(settings, "review")["on"] = True
+        clips, all_clips, scope = xw.collect_clips(session, settings)
+        tasks = xw.plan(clips, dict(settings, _all_clips=all_clips))
+        check([t.extra["pid"] for t in tasks] == ["nuke", "review"], "markierter VFX-Clip: Review + Nuke-Skript")
+        rv = tasks[-1]
+        check(rv.target.endswith("_VFX-review/JPT_0016_010_v03.mov"), "Review-Ziel {clip}.mov")
+
+        # Einstellungen
+        sp = os.path.join(tmp, "s", "p.json")
+        xw.preset(settings, "copy")["path"] = "{projectroot}/X/{shot}/{filename}"
+        xw.save_settings(settings, sp)
+        back = xw.load_settings(sp)
+        check(xw.preset(back, "copy")["path"] == "{projectroot}/X/{shot}/{filename}", "Pfade gespeichert und geladen")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("\n{} Fehler".format(check.failed))
+    return check.failed
+
+
+if __name__ == "__main__":
+    sys.exit(1 if main() else 0)

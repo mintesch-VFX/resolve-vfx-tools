@@ -12,6 +12,7 @@ Gebaut gegen die Scripting-Doku deiner installierten Version (Resolve 21.1.2).
 | VFX Version Latest | markierte Clips, sonst Clip unter dem Playhead |
 | VFX Version Latest (ganze Timeline) | alle Videospuren |
 | VFX Version Status (ganze Timeline) | zeigt nur an, welche Clips veraltet sind, ändert nichts |
+| **VFX Export** | Fenster mit allen Exporten, Pfade mit Tokens änderbar (siehe unten) |
 | VFX Export Review MOVs | markierte Clips, sonst alle VFX-Clips der Timeline |
 | VFX Export EXR Delivery | markierte Clips, sonst alle VFX-Clips der Timeline |
 
@@ -41,7 +42,33 @@ bleibt das Skript beim Format des Clips in der Timeline.
 * Alternative `METHOD = "replace"` (oben in `src/vfx_versions_core.py`): ersetzt die Datei des Media-Pool-Clips.
   Wirkt dann auf alle Timelines, die diesen Clip benutzen.
 
-## Export
+## Fenster VFX Export
+
+Ein Fenster für alle Nuke-Studio-Presets. Jede Zeile: Haken an/aus, **Spuren** (Resolve-Spurnamen mit Komma,
+leer = alle) und das **Zielpfad-Feld mit Tokens**, das Du vor jedem Export ändern kannst.
+„Vorschau“ zeigt jeden Clip mit Shot, Spur und Zielpfad. „Einstellungen speichern“ merkt sich alles in
+`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_export_presets.json`.
+
+Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {version} {DD} {MM} {YYYY} {YY} {hh} {mm}`
+
+* Auswahl: markierte Clips, sonst alle Clips der Timeline. Jedes Preset nimmt davon nur seine Spuren.
+* `{shot}`: aus dem Clipnamen ohne Version und ohne Spur-Endung (`JPT_0016_010_BG` → `JPT_0016_010`).
+  Bei Kameranamen (`A001C003…`) aus dem Ordner nach `\SCENES\`, sonst dem nächsten Shot-Ordner im Pfad.
+* `{projectroot}`: alles vor `\SCENES\`, oder oben fest eintragen.
+* `{track}`: Name der Resolve-Spur (BG, BG_denoise, VFX …).
+
+| Zeile | macht |
+|---|---|
+| 00 EXR Copy | kopiert die Frames des Schnitts (plus Handles) mit Originalnamen, robocopy im Hintergrund |
+| 01 Denoise | rechnet im Hintergrund in Nuke mit Deiner **Neat-Vorlage**: eine .nk mit genau einem Read, Deinem Neat-Setup und einem Write. Pfad, Frames und Ziel setzt das Skript ein, neben dem Ergebnis landet die .nk |
+| 02 Nuke-Skript | schreibt `{shot}_comp_{version}.nk` wie Nuke Studio (Reads pro Spur, HiddenOUT für die eingetragenen Spuren, AddTimeCode1, Write_exr). Danach läuft im Hintergrund Dein ShotSetup (F3) inkl. DasGrain Analyze. Reads zeigen auf die Kopie bzw. den Denoise, wenn die mitlaufen oder schon da sind. Vorhandene .nk werden nie überschrieben |
+| 03 Review-MOV | Render-Jobs in die Render Queue, DNxHD 220x oder H.264, 1920x1080 |
+| 04 EXR Delivery | kopiert die ganze Sequenz (oder den Schnitt) |
+| 06 JPG Thumbnails | erstes Bild des Schnitts, längste Kante 480 |
+
+Reihenfolge im Hintergrundfenster: erst alle Kopien, dann Denoise, dann ShotSetup (Analyze braucht die Frames).
+
+## Export (einzelne Skripte)
 
 Nachgebaut nach deinen Nuke-Studio-Presets. Die Projektwurzel wird aus dem Clip-Pfad gelesen
 (alles vor `\SCENES\`, also z.B. `X:\Constantin\JACKPOT`).

@@ -26,6 +26,8 @@ SCRIPTS = {
                                   "markierte Clips, sonst alle VFX-Clips der Timeline"),
     "VFX Export EXR Delivery.py": (["vfx_versions_core", "vfx_export"], "run_export(globals(), 'delivery')",
                                    "markierte Clips, sonst alle VFX-Clips der Timeline"),
+    "VFX Export.py": (["vfx_versions_core", "vfx_exportwin"], "run_window(globals())",
+                      "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery, Thumbnails)"),
     "VFX Farbe Setup.py": (["vfx_versions_core", "vfx_color"], "run_color(globals(), 'apply')",
                            "aktuelles Projekt: ACES 2.0, ACEScct, Output Rec.709 SDR"),
     "VFX Farbe als Standard speichern.py": (["vfx_versions_core", "vfx_color"], "run_color(globals(), 'save')",
