@@ -1,1 +1,83 @@
-# resolve-vfx-tools
+# Resolve VFX Tools
+
+Nuke-Studio-Workflows für DaVinci Resolve Studio: VFX-Clips hoch- und runterversionieren, Review-MOVs pro Clip rendern, EXR-Shots als Delivery kopieren.
+Gebaut gegen die Scripting-Doku deiner installierten Version (Resolve 21.1.2).
+
+## Menüeinträge (Workspace > Scripts)
+
+| Skript | Wirkt auf |
+|---|---|
+| VFX Version Up | markierte Clips, sonst Clip unter dem Playhead |
+| VFX Version Down | markierte Clips, sonst Clip unter dem Playhead |
+| VFX Version Latest | markierte Clips, sonst Clip unter dem Playhead |
+| VFX Version Latest (ganze Timeline) | alle Videospuren |
+| VFX Version Status (ganze Timeline) | zeigt nur an, welche Clips veraltet sind, ändert nichts |
+| VFX Export Review MOVs | markierte Clips, sonst alle VFX-Clips der Timeline |
+| VFX Export EXR Delivery | markierte Clips, sonst alle VFX-Clips der Timeline |
+
+Mehrere Clips auf einmal: Clips in der Timeline markieren (z.B. ganze Spur), dann Up, Down oder Latest.
+
+## Ordnerstruktur
+
+```
+X:\Constantin\JACKPOT\SCENES\JPT_0001_030\OUT\JPT_0001_030_v01\JPT_0001_030_v01.1001.exr
+X:\Constantin\JACKPOT\SCENES\JPT_0001_030\OUT\JPT_0001_030_v02\JPT_0001_030_v02.1001.exr
+```
+
+Die Version wird im Ordnernamen gesucht (`_v01`). Liegt sie nur im Dateinamen (z.B. `SH010_comp_v003.mov`),
+werden die Geschwisterdateien im selben Ordner genommen. Liegen EXR und JPG im selben Versionsordner,
+bleibt das Skript beim Format des Clips in der Timeline.
+
+## Wie versioniert wird
+
+* Die neue Version wird als **Take** an den Timeline-Clip gehängt (Take Selector) und ausgewählt.
+  Alte Versionen bleiben im Clip, Down schaltet auf den vorhandenen Take zurück, ohne neu zu importieren.
+  Mit Rechtsklick > Finalize Take kannst du einen Clip wieder zu einem normalen Clip machen.
+* Neue Versionen landen im Media Pool unter `VFX Versions/<Shot>`. Schon importierte werden wiederverwendet.
+* **Timing:** Abgleich über die Frame-Nummer. Liegt am Schnitt-In von v01 Frame 1009, liegt auch bei v02
+  Frame 1009 am Schnitt-In, selbst wenn v02 andere Handles hat. Position und Länge in der Timeline bleiben gleich.
+* Deckt die neue Version den Schnittbereich nicht ab oder fehlen Frames darin, wird der Clip übersprungen
+  und im Popup gemeldet. Gesperrte Spuren werden nicht angefasst.
+* Alternative `METHOD = "replace"` (oben in `src/vfx_versions_core.py`): ersetzt die Datei des Media-Pool-Clips.
+  Wirkt dann auf alle Timelines, die diesen Clip benutzen.
+
+## Export
+
+Nachgebaut nach deinen Nuke-Studio-Presets. Die Projektwurzel wird aus dem Clip-Pfad gelesen
+(alles vor `\SCENES\`, also z.B. `X:\Constantin\JACKPOT`).
+
+**VFX Export Review MOVs** (wie `03_MOV_previews_H264` / `08_MOV_previews_for_EDIT`)
+* Legt pro Clip einen Render-Job an: Schnittbereich ohne Handles, Name = Versionsordner (`JPT_0001_030_v02.mov`).
+* Ziel: `<Projekt>\OUT\<TT-MM-JJJJ>_VFX-review\`
+* Standard: QuickTime H.264, 1920x1080. Für DNxHD wie im EDIT-Preset oben in `src/vfx_export.py`
+  `REVIEW_CODEC_MATCH = ("DNxHD 220x", "DNxHD 220")` setzen. Oder in Resolve ein eigenes Render-Preset speichern
+  und dessen Namen bei `REVIEW_PRESET` eintragen, dann gelten alle Einstellungen aus dem Preset.
+* Die Jobs landen in der Render Queue (Deliver-Page), dort "Render All". `AUTO_START_RENDER = True` rendert sofort.
+* Farbe: Gerendert wird mit dem Output Color Space des Projekts. Für Rec.709 wie in Nuke Studio
+  (ACES 2.0 SDR 100 nits) muss der in den Projekteinstellungen unter Color Management stehen.
+* Gerendert wird die Timeline im Schnittbereich. Liegen über dem VFX-Clip noch Titel oder Letterbox, sind die mit drin.
+
+**VFX Export EXR Delivery** (wie `04_EXR_delivery`)
+* Kopiert die Dateien der aktiven Version 1:1 (keine Neuberechnung) nach
+  `<Projekt>\OUT\<TT-MM-JJJJ>_delivery\<Versionsordner>\`.
+* Die Kopie läuft per robocopy in einem eigenen Konsolenfenster, Resolve bleibt bedienbar.
+  Schon kopierte, unveränderte Dateien werden beim zweiten Mal übersprungen.
+* Standard ist die ganze Sequenz. `DELIVERY_MODE = "cut"` kopiert nur Schnittbereich plus `DELIVERY_HANDLES`.
+
+## Installation
+
+`install.bat` doppelklicken. Kopiert die Skripte nach
+`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility`.
+Sie erscheinen dann auf allen Pages unter Workspace > Scripts.
+
+## Tastenkürzel
+
+Die Scripting-API hat keine Funktion für Tastenkürzel auf Skripte. Versuch es unter
+DaVinci Resolve > Keyboard Customization: oben rechts nach "VFX Version" suchen.
+Falls die Skripte dort nicht auftauchen, sag Bescheid, dann bauen wir eine andere Lösung
+(z.B. ein kleines schwebendes Panel mit Buttons).
+
+## Entwicklung
+
+* Logik nur in `src/vfx_versions_core.py` ändern, dann `python build.py` (erzeugt `dist/Utility/*.py`).
+* Offline-Tests mit echter Ordnerstruktur und nachgebauter Resolve-API: `python tests/test_versions.py` und `python tests/test_export.py`

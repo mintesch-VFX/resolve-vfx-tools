@@ -1,0 +1,56 @@
+# -*- coding: utf-8 -*-
+"""Erzeugt die eigenstaendigen Menue-Skripte fuer Workspace > Scripts in dist/Utility."""
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(HERE, "src")
+OUT = os.path.join(HERE, "dist", "Utility")
+
+# Dateiname: (Module, Aufruf, Beschreibung)
+SCRIPTS = {
+    "VFX Version Up.py": (["vfx_versions_core"], "run(globals(), 'up', 'auto')",
+                          "markierte Clips, sonst Clip unter dem Playhead"),
+    "VFX Version Down.py": (["vfx_versions_core"], "run(globals(), 'down', 'auto')",
+                            "markierte Clips, sonst Clip unter dem Playhead"),
+    "VFX Version Latest.py": (["vfx_versions_core"], "run(globals(), 'latest', 'auto')",
+                              "markierte Clips, sonst Clip unter dem Playhead"),
+    "VFX Version Latest (ganze Timeline).py": (["vfx_versions_core"], "run(globals(), 'latest', 'all')",
+                                               "alle Videospuren der Timeline"),
+    "VFX Version Status (ganze Timeline).py": (["vfx_versions_core"], "run(globals(), 'status', 'all')",
+                                               "alle Videospuren der Timeline, aendert nichts"),
+    "VFX Export Review MOVs.py": (["vfx_versions_core", "vfx_export"], "run_export(globals(), 'review')",
+                                  "markierte Clips, sonst alle VFX-Clips der Timeline"),
+    "VFX Export EXR Delivery.py": (["vfx_versions_core", "vfx_export"], "run_export(globals(), 'delivery')",
+                                   "markierte Clips, sonst alle VFX-Clips der Timeline"),
+}
+
+HEADER = '''# -*- coding: utf-8 -*-
+# {name}
+# Wirkt auf: {desc}
+# Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
+'''
+
+
+def load(module):
+    with open(os.path.join(SRC, module + ".py"), "r", encoding="utf-8") as fh:
+        text = fh.read()
+    text = text.replace("# -*- coding: utf-8 -*-\n", "", 1)
+    return "\n".join(l for l in text.splitlines() if "BUILD:STRIP" not in l)
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    for old in os.listdir(OUT):
+        if old.startswith("VFX ") and old.endswith(".py"):
+            os.remove(os.path.join(OUT, old))
+    for name, (modules, call, desc) in SCRIPTS.items():
+        body = HEADER.format(name=os.path.splitext(name)[0], desc=desc)
+        body += "\n\n".join(load(m) for m in modules)
+        body += "\n\n" + call + "\n"
+        with open(os.path.join(OUT, name), "w", encoding="utf-8", newline="\r\n") as fh:
+            fh.write(body)
+        print("geschrieben:", name)
+
+
+if __name__ == "__main__":
+    main()
