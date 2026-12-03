@@ -200,6 +200,17 @@ def identify_media(directory, filename):
     return seqs[0] if len(seqs) == 1 else None
 
 
+def shot_name(media):
+    """Shotname ohne Version: JPT_0035A_020_v11 -> JPT_0035A_020."""
+    folder = os.path.basename(os.path.normpath(media.dir))
+    name = folder if last_version_token(folder) else (
+        media.prefix if media.is_sequence else os.path.splitext(media.filename)[0])
+    m = last_version_token(name)
+    if m:
+        name = name[:m.start()]
+    return name.rstrip("._- ") or folder
+
+
 class Version(object):
     def __init__(self, number, token, media):
         self.number = number
@@ -420,10 +431,7 @@ class ResolveSession(object):
     def _version_bin(self, media):
         root = self.pool.GetRootFolder()
         vbin = self._sub(root, VERSION_BIN)
-        shot = os.path.basename(os.path.dirname(os.path.normpath(media.dir)))
-        if last_version_token(os.path.basename(os.path.normpath(media.dir))) is None:
-            shot = os.path.basename(os.path.normpath(media.dir))
-        return self._sub(vbin, shot or "Shots")
+        return self._sub(vbin, shot_name(media) or "Shots")
 
     def _sub(self, parent, name):
         for f in parent.GetSubFolderList() or []:
@@ -535,28 +543,36 @@ class ResolveSession(object):
         return 0
 
     def _apply_take(self, item, new_mpi, start, end, first_frame=0):
+        """Neue Version als Take anhaengen und waehlen.
+
+        Resolve 21.1 erwartet bei Bildsequenzen die echten Frame-Nummern (z.B. 1001-1256),
+        live geprueft am 03.12.2026. Deshalb zuerst absolut, danach 0-basiert als Ausweichweg.
+        """
         expected_left = start
         idx = self._find_take(item, new_mpi)
         if idx:
             ok = item.SelectTakeByIndex(idx)
             return bool(ok), "Take {} gewaehlt".format(idx) if ok else "Take-Wechsel fehlgeschlagen"
-        ok, idx, got = self._add_and_select(item, new_mpi, start, end)
-        if not ok:
-            return False, idx
-        if got != expected_left and first_frame:
-            # Falls Resolve die Take-Extents als absolute Frame-Nummern erwartet: einmal so probieren
-            item.DeleteTakeByIndex(idx)
-            ok2, idx2, got2 = self._add_and_select(item, new_mpi, first_frame + start, first_frame + end)
-            if ok2 and got2 == expected_left:
-                return True, "Take {}".format(idx2)
-            if ok2:
-                item.DeleteTakeByIndex(idx2)
-            ok, idx, got = self._add_and_select(item, new_mpi, start, end)
+        attempts = []
+        if first_frame:
+            attempts.append((first_frame + start, first_frame + end))
+        attempts.append((start, end))
+        fallback = None
+        last_error = "AddTake fehlgeschlagen"
+        for a_start, a_end in attempts:
+            ok, idx, got = self._add_and_select(item, new_mpi, a_start, a_end)
             if not ok:
-                return False, idx
-        if got != expected_left:
-            return True, "Achtung Timing: Offset {} statt {}".format(got, expected_left)
-        return True, "Take {}".format(idx)
+                last_error = "{} (Frames {}-{})".format(idx, a_start, a_end)
+                continue
+            if got is None or got == expected_left:
+                return True, "Take {}".format(idx)
+            if fallback is None:
+                fallback = (idx, got)
+                continue
+            item.DeleteTakeByIndex(idx)
+        if fallback is not None:
+            return True, "Achtung Timing: Offset {} statt {}".format(fallback[1], expected_left)
+        return False, last_error
 
     @staticmethod
     def _add_and_select(item, new_mpi, start, end):

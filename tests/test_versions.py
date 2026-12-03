@@ -98,7 +98,8 @@ class FakePool(object):
 
 
 class FakeItem(object):
-    """Timeline-Clip; AddTake-Extents relativ (0-basiert), wie AppendToTimeline-Beispiele."""
+    """Timeline-Clip. Wie Resolve 21.1 (live geprueft): AddTake will bei Sequenzen echte Frame-Nummern,
+    0-basierte Werte unterhalb der ersten Frame-Nummer werden abgelehnt."""
 
     def __init__(self, name, mpi, left, duration, track=1):
         self.name, self.mpi, self.left, self.dur, self.track = name, mpi, left, duration, track
@@ -115,7 +116,10 @@ class FakeItem(object):
         return self.takes[self.sel - 1][0] if self.takes else self.mpi
 
     def GetLeftOffset(self, subframe=False):
-        return float(self.takes[self.sel - 1][1] if self.takes else self.left)
+        if not self.takes:
+            return float(self.left)
+        m, s, e = self.takes[self.sel - 1]
+        return float(s - m.first)
 
     def GetDuration(self, subframe=False):
         return float(self.dur)
@@ -131,8 +135,11 @@ class FakeItem(object):
         return {"mediaPoolItem": m, "startFrame": s, "endFrame": e}
 
     def AddTake(self, mpi, start=None, end=None):
+        if start is not None and mpi.first and start < mpi.first:
+            return False  # Resolve lehnt 0-basierte Extents bei Sequenzen ab
         if not self.takes:
-            self.takes.append((self.mpi, self.left, self.left + self.dur - 1))
+            f = self.mpi.first
+            self.takes.append((self.mpi, f + self.left, f + self.left + self.dur - 1))
             self.sel = 1
         self.takes.append((mpi, start, end))
         return True
@@ -271,7 +278,9 @@ def main():
         r = core.run(g, "up")
         check(i30.GetTakesCount() == 2 and i30.GetLeftOffset() == 4, "Up am Playhead: v02 als Take, Offset 4 (Frame 1009)")
         check("JPT_0001_030_v02" in pool.imports[0] and "%04d" in pool.imports[0], "v02 als Sequenz importiert")
-        check(any(f.GetName() == "VFX Versions" for f in pool.root.subs), "Bin 'VFX Versions' angelegt")
+        vb = [f for f in pool.root.subs if f.GetName() == "VFX Versions"]
+        check(vb and [f.GetName() for f in vb[0].subs] == ["JPT_0001_030"], "Bin 'VFX Versions/JPT_0001_030' (Shotname, nicht OUT)")
+        check(i30.GetTakeByIndex(2)["startFrame"] == 1009, "AddTake mit echter Frame-Nummer 1009 wie Resolve")
 
         r = core.run(g, "up")
         check(i30.GetTakesCount() == 2 and r.skipped and "deckt" in r.skipped[0], "Up auf v03 uebersprungen (zu kurz)")
