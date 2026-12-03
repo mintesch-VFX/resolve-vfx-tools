@@ -28,6 +28,8 @@ SCRIPTS = {
                                    "markierte Clips, sonst alle VFX-Clips der Timeline"),
     "VFX Export.py": (["vfx_versions_core", "vfx_exportwin"], "run_window(globals())",
                       "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery, Thumbnails)"),
+    "VFX Copy Cuts.py": (["vfx_versions_core", "vfx_exportwin", "vfx_copycuts"], "run_copycuts(globals())",
+                         "Schnitte einer Spur auf ein langes Referenz-File uebertragen, neue Spur"),
     "VFX Farbe Setup.py": (["vfx_versions_core", "vfx_color"], "run_color(globals(), 'apply')",
                            "aktuelles Projekt: ACES 2.0, ACEScct, Output Rec.709 SDR"),
     "VFX Farbe als Standard speichern.py": (["vfx_versions_core", "vfx_color"], "run_color(globals(), 'save')",

@@ -13,6 +13,7 @@ Gebaut gegen die Scripting-Doku deiner installierten Version (Resolve 21.1.2).
 | VFX Version Latest (ganze Timeline) | alle Videospuren |
 | VFX Version Status (ganze Timeline) | zeigt nur an, welche Clips veraltet sind, ändert nichts |
 | **VFX Export** | Fenster mit allen Exporten, Pfade mit Tokens änderbar (siehe unten) |
+| **VFX Copy Cuts** | Schnitte einer Spur auf ein langes Referenz-File übertragen (wie Copy Cuts in Nuke Studio) |
 | VFX Export Review MOVs | markierte Clips, sonst alle VFX-Clips der Timeline |
 | VFX Export EXR Delivery | markierte Clips, sonst alle VFX-Clips der Timeline |
 
@@ -130,3 +131,10 @@ Falls die Skripte dort nicht auftauchen, sag Bescheid, dann bauen wir eine ander
 - **VFX Wipe an-aus**: schneidet bei den markierten Clips (sonst bei allen VFX-Clips der Timeline) die rechte Haelfte weg (Inspector > Cropping > Crop Right). Links laeuft die VFX-Version, rechts die Plate auf der Spur darunter, beides synchron und auf jeder Seite mit Zoom. Nochmal ausfuehren schaltet zurueck. Anteil ueber `WIPE_FRACTION`.
 - **VFX Clipnamen (ganze Timeline)**: benennt alle Timeline-Clips wie in Nuke Studio, also `JPT_0001_030_v02` statt `JPT_0001_030_v02.[1001-1100].exr`. Media-Pool-Clips und Dateien bleiben unveraendert.
 - Beim Versionieren wird der Clipname automatisch mitgezogen (`RENAME_CLIPS`).
+
+## Copy Cuts
+
+„VFX Copy Cuts“ fragt nach der Spur mit den Schnitten (z.B. VFX) und der Spur mit dem langen Referenz-File.
+Für jeden Schnitt wird das passende Stück der Referenz auf einer **neuen Spur** `<Referenzspur>_cuts` angelegt,
+an derselben Position und mit dem Namen des Schnitts (ohne Frames und Endung). Das Original bleibt unverändert.
+Schnitte ohne Referenz darunter oder nur teilweise abgedeckt stehen im Bericht.
