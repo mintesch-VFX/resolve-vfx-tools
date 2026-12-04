@@ -161,6 +161,65 @@ def main():
         rv = tasks[-1]
         check(rv.target.endswith("_VFX-review/JPT_0016_010_v03.mov"), "Review-Ziel {clip}.mov")
 
+        # Review-Jobs: Deliver-Page und Format nur einmal, ein Job pro Clip
+        calls = []
+
+        class RP(object):
+            def GetRenderCodecs(self, fmt):
+                return {"H.264": "H264", "DNxHD 422 10-bit 220x": "DNxHD220x"}
+
+            def SetCurrentRenderMode(self, m):
+                calls.append("mode")
+                return True
+
+            def SetCurrentRenderFormatAndCodec(self, f, c):
+                calls.append("format")
+                return True
+
+            def SetRenderSettings(self, s):
+                calls.append("settings")
+                return True
+
+            def AddRenderJob(self):
+                calls.append("job")
+                return "j"
+
+        class RR(object):
+            def OpenPage(self, name):
+                calls.append("page:" + name)
+                return True
+
+        class RS(object):
+            project, resolve = RP(), RR()
+
+        rt = [rv, xw.Task("Review", rv.clip, rv.target.replace("v03.mov", "v03b.mov"), pid="review")]
+        rep = xw.Report("x")
+        xw.run_review(RS(), rt, settings, rep)
+        check(calls.count("page:deliver") == 1 and calls.count("format") == 1 and calls.count("mode") == 1,
+              "Deliver-Page, Modus und Format nur einmal: " + str(calls))
+        check(calls.count("job") == 2 and calls.index("page:deliver") < calls.index("settings"),
+              "zwei Jobs, Page vor den Settings")
+
+        # Zerschnittene Stuecke desselben Clips werden ein Shot (Review-MOV ueber alle Stuecke)
+        m = object()
+        pieces = [{"track_index": 3, "clip": "JPT_0049A_010_v03", "media": None, "start": 100, "end": 131,
+                   "duration": 31, "left": 0},
+                  {"track_index": 3, "clip": "JPT_0049A_010_v03", "media": None, "start": 131, "end": 161,
+                   "duration": 30, "left": 31},
+                  {"track_index": 3, "clip": "JPT_0049A_010_v03", "media": None, "start": 161, "end": 206,
+                   "duration": 45, "left": 61},
+                  {"track_index": 3, "clip": "JPT_0049A_020_v05", "media": None, "start": 206, "end": 275,
+                   "duration": 69, "left": 0},
+                  {"track_index": 3, "clip": "JPT_0049A_020_v05", "media": None, "start": 300, "end": 320,
+                   "duration": 20, "left": 200}]
+        merged = xw.merge_pieces(pieces)
+        check(len(merged) == 3 and merged[0]["start"] == 100 and merged[0]["end"] == 206
+              and merged[0]["duration"] == 106 and merged[0]["pieces"] == 3, "3 Stuecke -> ein Shot 100-206")
+        check(merged[1]["end"] == 275 and merged[2]["start"] == 300, "Luecke/Sprung bleibt getrennt")
+        st = xw.merge_settings({"start_frame": 99, "presets": [{"id": "thumbs", "size": 99}]})
+        check(st["start_frame"] == 1001 and xw.preset(st, "thumbs")["size"] == 480,
+              "gekappte 99 werden zu 1001 und 480")
+
         # Einstellungen
         sp = os.path.join(tmp, "s", "p.json")
         xw.preset(settings, "copy")["path"] = "{projectroot}/X/{shot}/{filename}"

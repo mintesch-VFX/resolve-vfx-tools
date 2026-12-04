@@ -92,6 +92,12 @@ def merge_settings(saved):
         for k, v in by_id.get(p["id"], {}).items():
             if k in p:
                 p[k] = v
+    # 99 war das stille Qt-Maximum der alten Fenster-Version, kein echter Wert
+    if out.get("start_frame") == 99:
+        out["start_frame"] = DEFAULT_SETTINGS["start_frame"]
+    for p in out["presets"]:
+        if p["id"] == "thumbs" and p.get("size") == 99:
+            p["size"] = 480
     return out
 
 
@@ -332,10 +338,11 @@ def plan(clips, settings, exists=os.path.exists):
             if not track_matches(c["track"], p.get("tracks")):
                 continue
             target, problem = _target(p["path"], c)
-            if pid == "thumbs":
-                if target in seen:
+            if target in seen:
+                if pid == "thumbs":
                     continue
-                seen.add(target)
+                problem = problem or "gleicher Dateiname wie ein anderer Clip, wuerde ihn ueberschreiben"
+            seen.add(target)
             tasks.append(Task(KIND_LABEL[pid], c, target, problem=problem, pid=pid))
     return tasks
 
@@ -730,6 +737,33 @@ def _resolution(props):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+def merge_pieces(clips):
+    """Zerschnittene Stuecke desselben Clips zu einem Shot zusammenfassen.
+
+    Liegt ein Clip auf einer Spur in mehreren direkt aufeinander folgenden Stuecken
+    (Blade-Schnitte ohne Luecke, Quelle laeuft durch), wird daraus ein Eintrag mit
+    Anfang des ersten und Ende des letzten Stuecks. Sonst wuerde jedes Stueck als
+    eigener Review-Job mit demselben Dateinamen gerendert und das letzte gewinnt.
+    """
+    def key(c):
+        m = c.get("media")
+        return (c.get("track_index"), c.get("clip"), getattr(m, "dir", None))
+
+    out = []
+    for c in sorted(clips, key=lambda c: (c.get("track_index", 0), c["start"])):
+        prev = out[-1] if out else None
+        if (prev is not None and key(prev) == key(c) and prev["end"] == c["start"]
+                and int(c["left"]) == int(prev["left"]) + int(prev["duration"])):
+            merged = dict(prev)
+            merged["end"] = c["end"]
+            merged["duration"] = c["end"] - prev["start"]
+            merged["pieces"] = prev.get("pieces", 1) + 1
+            out[-1] = merged
+        else:
+            out.append(c)
+    return out
+
+
 def collect_clips(session, settings, selected_only=None):
     """Alle Videoclips (markierte, sonst ganze Timeline) mit Shot, Spur, Media."""
     tl = session.timeline
@@ -779,10 +813,11 @@ def collect_clips(session, settings, selected_only=None):
         except Exception:
             return id(item)
 
-    all_clips = [info(i) for i in all_items]
-    by_uid = {uid(c["item"]): c for c in all_clips}
+    raw = [info(i) for i in all_items]
+    by_uid = {uid(c["item"]): c for c in raw}
+    all_clips = merge_pieces(raw)
     if selected:
-        chosen = [by_uid.get(uid(i)) or info(i) for i in selected]
+        chosen = merge_pieces([by_uid.get(uid(i)) or info(i) for i in selected])
         return chosen, all_clips, "markierte Clips ({})".format(len(chosen))
     return all_clips, all_clips, "ganze Timeline ({} Clips)".format(len(all_clips))
 
@@ -802,18 +837,23 @@ def run_review(session, tasks, settings, report):
     if not todo:
         return
     codec = _pick_codec(project, preset(settings, "review").get("codec", "DNxHD"))
+    # Einmal auf die Deliver-Page und Format setzen. Pro Clip hin- und herschalten liess
+    # Resolve 21.1.2 am 04.12.2026 abstuerzen (108 Seitenwechsel in einer Sekunde).
+    try:
+        session.resolve.OpenPage("deliver")
+    except Exception:
+        pass
+    project.SetCurrentRenderMode(1)
+    project.SetCurrentRenderFormatAndCodec("mov", codec)
     for t in todo:
         target = win(t.target)
         folder, name = os.path.split(target)
         name = os.path.splitext(name)[0]
         if not os.path.isdir(folder):
             os.makedirs(folder)
-        project.SetCurrentRenderMode(1)
-        project.SetCurrentRenderFormatAndCodec("mov", codec)
-        item = t.clip["item"]
         ok = project.SetRenderSettings({
-            "SelectAllFrames": False, "MarkIn": int(item.GetStart()),
-            "MarkOut": int(item.GetStart()) + int(round(item.GetDuration())) - 1,
+            "SelectAllFrames": False, "MarkIn": int(t.clip["start"]),
+            "MarkOut": int(t.clip["end"]) - 1,
             "TargetDir": folder, "CustomName": name, "ExportVideo": True, "ExportAudio": False,
             "FormatWidth": 1920, "FormatHeight": 1080})
         job = project.AddRenderJob() if ok else None
@@ -865,19 +905,19 @@ def execute(session, tasks, settings, launch=True):
         if t.problem:
             report.skipped.append("{} {}: {}".format(t.kind, t.clip.get("clip"), t.problem))
     run_nuke_scripts(session, tasks, settings, report)
-    run_thumbs(tasks, settings, report)
-    try:
-        run_review(session, tasks, settings, report)
-    except Exception as exc:
-        report.errors.append("Review-MOV: {}".format(exc))
-    workdir = os.path.join(tempfile.gettempdir(), "vfx_export_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
-    os.makedirs(workdir)
+    # Kopien und Nuke-Jobs zuerst starten: Sie laufen ausserhalb von Resolve weiter.
+    workdir = tempfile.mkdtemp(prefix="vfx_export_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_"))
     bat, jobs = write_batch(tasks, settings, workdir)
     n_copy = sum(1 for t in tasks if not t.problem and t.extra.get("pid") in ("copy", "delivery"))
     if bat:
         report.done.append("Hintergrund: {} Kopien, {} Nuke-Jobs ({})".format(n_copy, len(jobs), bat))
         if launch and os.name == "nt":
             os.startfile(bat)
+    run_thumbs(tasks, settings, report)
+    try:
+        run_review(session, tasks, settings, report)
+    except Exception as exc:
+        report.errors.append("Review-MOV: {}".format(exc))
     return report
 
 
@@ -897,13 +937,13 @@ def _ui_row_preset(ui, p):
     if "range" in p:
         row += [ui.ComboBox({"ID": "range_" + pid, "Weight": 0, "MinimumSize": [100, 24]}),
                 ui.Label({"Text": "Handles", "Weight": 0}),
-                ui.SpinBox({"ID": "handles_" + pid, "Value": int(p.get("handles", 0)), "Minimum": 0,
+                ui.SpinBox({"ID": "handles_" + pid, "Minimum": 0,
                             "Maximum": 500, "Weight": 0, "MinimumSize": [60, 24]})]
     if pid == "review":
         row += [ui.ComboBox({"ID": "codec_review", "Weight": 0, "MinimumSize": [100, 24]})]
     if pid == "thumbs":
         row += [ui.Label({"Text": "Pixel", "Weight": 0}),
-                ui.SpinBox({"ID": "size_thumbs", "Value": int(p.get("size", 480)), "Minimum": 64,
+                ui.SpinBox({"ID": "size_thumbs", "Minimum": 64,
                             "Maximum": 4096, "Weight": 0, "MinimumSize": [70, 24]})]
     rows = [ui.HGroup({"Weight": 0}, row)]
     if pid == "denoise":
@@ -970,7 +1010,7 @@ def show_window(g):
         ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
                      "PlaceholderText": "automatisch: alles vor \\SCENES\\"}),
         ui.Label({"Text": "Startframe", "Weight": 0}),
-        ui.SpinBox({"ID": "start_frame", "Value": int(settings.get("start_frame", 1001)), "Minimum": 0,
+        ui.SpinBox({"ID": "start_frame", "Minimum": 0,
                     "Maximum": 100000, "Weight": 0, "MinimumSize": [80, 24]}),
         ui.Label({"Text": "Nuke", "Weight": 0}),
         ui.LineEdit({"ID": "nuke_exe", "Text": settings.get("nuke_exe", ""), "Weight": 1,
@@ -990,6 +1030,17 @@ def show_window(g):
     win_ = disp.AddWindow({"ID": "VFXExportWin", "WindowTitle": "VFX Export", "Geometry": [120, 80, 1400, 820]},
                           [ui.VGroup([general] + rows + [tokens, tree, buttons])])
     items = win_.GetItems()
+    # Werte erst nach Minimum/Maximum setzen: Im Konstruktor greift sonst noch das
+    # Qt-Maximum 99, und 1001 bzw. 480 werden still auf 99 gekappt.
+    items["start_frame"].Maximum = 100000
+    items["start_frame"].Value = int(settings.get("start_frame", 1001))
+    for p in settings["presets"]:
+        if "handles" in p:
+            items["handles_" + p["id"]].Maximum = 500
+            items["handles_" + p["id"]].Value = int(p.get("handles", 0))
+        if p["id"] == "thumbs":
+            items["size_thumbs"].Maximum = 4096
+            items["size_thumbs"].Value = int(p.get("size", 480))
     for p in settings["presets"]:
         if "range" in p:
             cb = items["range_" + p["id"]]
@@ -1031,15 +1082,13 @@ def show_window(g):
         items["Status"].Text = "Gespeichert: " + path
 
     def export(ev=None):
+        # Nur planen und Fenster schliessen. Exportiert wird erst nach dem Ende der
+        # Event-Schleife: Render-API und ein zweites Fenster aus einem Button-Handler
+        # heraus haben Resolve 21.1.2 abstuerzen lassen.
         refresh()
-        s = state["settings"]
-        save_settings(s)
-        clips, all_clips, scope = collect_clips(session, s)
-        report = execute(session, state["tasks"], dict(s, _all_clips=all_clips))
-        report.info.append("Auswahl: {}\n".format(scope))
-        items["Status"].Text = "Export gestartet: {} erledigt, {} uebersprungen, {} Fehler".format(
-            len(report.done), len(report.skipped), len(report.errors))
-        show_popup(g, "VFX Export", report.text())
+        save_settings(state["settings"])
+        state["export"] = True
+        disp.ExitLoop()
 
     def close(ev=None):
         disp.ExitLoop()
@@ -1053,6 +1102,13 @@ def show_window(g):
     win_.Show()
     disp.RunLoop()
     win_.Hide()
+    if not state.get("export"):
+        return
+    s = state["settings"]
+    clips, all_clips, scope = collect_clips(session, s)
+    report = execute(session, state["tasks"], dict(s, _all_clips=all_clips))
+    report.info.append("Auswahl: {}\n".format(scope))
+    show_popup(g, "VFX Export", report.text())
 
 
 def run_window(g):
