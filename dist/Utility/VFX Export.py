@@ -1605,14 +1605,20 @@ def run_review(session, tasks, settings, report):
     if not todo:
         return
     codec = _pick_codec(project, preset(settings, "review").get("codec", "DNxHD"))
+    # Einmal auf die Deliver-Page und Format setzen. Pro Clip hin- und herschalten liess
+    # Resolve 21.1.2 am 04.12.2026 abstuerzen (108 Seitenwechsel in einer Sekunde).
+    try:
+        session.resolve.OpenPage("deliver")
+    except Exception:
+        pass
+    project.SetCurrentRenderMode(1)
+    project.SetCurrentRenderFormatAndCodec("mov", codec)
     for t in todo:
         target = win(t.target)
         folder, name = os.path.split(target)
         name = os.path.splitext(name)[0]
         if not os.path.isdir(folder):
             os.makedirs(folder)
-        project.SetCurrentRenderMode(1)
-        project.SetCurrentRenderFormatAndCodec("mov", codec)
         item = t.clip["item"]
         ok = project.SetRenderSettings({
             "SelectAllFrames": False, "MarkIn": int(item.GetStart()),
@@ -1668,19 +1674,19 @@ def execute(session, tasks, settings, launch=True):
         if t.problem:
             report.skipped.append("{} {}: {}".format(t.kind, t.clip.get("clip"), t.problem))
     run_nuke_scripts(session, tasks, settings, report)
-    run_thumbs(tasks, settings, report)
-    try:
-        run_review(session, tasks, settings, report)
-    except Exception as exc:
-        report.errors.append("Review-MOV: {}".format(exc))
-    workdir = os.path.join(tempfile.gettempdir(), "vfx_export_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
-    os.makedirs(workdir)
+    # Kopien und Nuke-Jobs zuerst starten: Sie laufen ausserhalb von Resolve weiter.
+    workdir = tempfile.mkdtemp(prefix="vfx_export_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_"))
     bat, jobs = write_batch(tasks, settings, workdir)
     n_copy = sum(1 for t in tasks if not t.problem and t.extra.get("pid") in ("copy", "delivery"))
     if bat:
         report.done.append("Hintergrund: {} Kopien, {} Nuke-Jobs ({})".format(n_copy, len(jobs), bat))
         if launch and os.name == "nt":
             os.startfile(bat)
+    run_thumbs(tasks, settings, report)
+    try:
+        run_review(session, tasks, settings, report)
+    except Exception as exc:
+        report.errors.append("Review-MOV: {}".format(exc))
     return report
 
 
@@ -1834,15 +1840,13 @@ def show_window(g):
         items["Status"].Text = "Gespeichert: " + path
 
     def export(ev=None):
+        # Nur planen und Fenster schliessen. Exportiert wird erst nach dem Ende der
+        # Event-Schleife: Render-API und ein zweites Fenster aus einem Button-Handler
+        # heraus haben Resolve 21.1.2 abstuerzen lassen.
         refresh()
-        s = state["settings"]
-        save_settings(s)
-        clips, all_clips, scope = collect_clips(session, s)
-        report = execute(session, state["tasks"], dict(s, _all_clips=all_clips))
-        report.info.append("Auswahl: {}\n".format(scope))
-        items["Status"].Text = "Export gestartet: {} erledigt, {} uebersprungen, {} Fehler".format(
-            len(report.done), len(report.skipped), len(report.errors))
-        show_popup(g, "VFX Export", report.text())
+        save_settings(state["settings"])
+        state["export"] = True
+        disp.ExitLoop()
 
     def close(ev=None):
         disp.ExitLoop()
@@ -1856,6 +1860,13 @@ def show_window(g):
     win_.Show()
     disp.RunLoop()
     win_.Hide()
+    if not state.get("export"):
+        return
+    s = state["settings"]
+    clips, all_clips, scope = collect_clips(session, s)
+    report = execute(session, state["tasks"], dict(s, _all_clips=all_clips))
+    report.info.append("Auswahl: {}\n".format(scope))
+    show_popup(g, "VFX Export", report.text())
 
 
 def run_window(g):

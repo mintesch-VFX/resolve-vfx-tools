@@ -161,6 +161,45 @@ def main():
         rv = tasks[-1]
         check(rv.target.endswith("_VFX-review/JPT_0016_010_v03.mov"), "Review-Ziel {clip}.mov")
 
+        # Review-Jobs: Deliver-Page und Format nur einmal, ein Job pro Clip
+        calls = []
+
+        class RP(object):
+            def GetRenderCodecs(self, fmt):
+                return {"H.264": "H264", "DNxHD 422 10-bit 220x": "DNxHD220x"}
+
+            def SetCurrentRenderMode(self, m):
+                calls.append("mode")
+                return True
+
+            def SetCurrentRenderFormatAndCodec(self, f, c):
+                calls.append("format")
+                return True
+
+            def SetRenderSettings(self, s):
+                calls.append("settings")
+                return True
+
+            def AddRenderJob(self):
+                calls.append("job")
+                return "j"
+
+        class RR(object):
+            def OpenPage(self, name):
+                calls.append("page:" + name)
+                return True
+
+        class RS(object):
+            project, resolve = RP(), RR()
+
+        rt = [rv, xw.Task("Review", rv.clip, rv.target.replace("v03.mov", "v03b.mov"), pid="review")]
+        rep = xw.Report("x")
+        xw.run_review(RS(), rt, settings, rep)
+        check(calls.count("page:deliver") == 1 and calls.count("format") == 1 and calls.count("mode") == 1,
+              "Deliver-Page, Modus und Format nur einmal: " + str(calls))
+        check(calls.count("job") == 2 and calls.index("page:deliver") < calls.index("settings"),
+              "zwei Jobs, Page vor den Settings")
+
         # Einstellungen
         sp = os.path.join(tmp, "s", "p.json")
         xw.preset(settings, "copy")["path"] = "{projectroot}/X/{shot}/{filename}"
