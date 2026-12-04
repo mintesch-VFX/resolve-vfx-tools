@@ -200,6 +200,26 @@ def main():
         check(calls.count("job") == 2 and calls.index("page:deliver") < calls.index("settings"),
               "zwei Jobs, Page vor den Settings")
 
+        # Zerschnittene Stuecke desselben Clips werden ein Shot (Review-MOV ueber alle Stuecke)
+        m = object()
+        pieces = [{"track_index": 3, "clip": "JPT_0049A_010_v03", "media": None, "start": 100, "end": 131,
+                   "duration": 31, "left": 0},
+                  {"track_index": 3, "clip": "JPT_0049A_010_v03", "media": None, "start": 131, "end": 161,
+                   "duration": 30, "left": 31},
+                  {"track_index": 3, "clip": "JPT_0049A_010_v03", "media": None, "start": 161, "end": 206,
+                   "duration": 45, "left": 61},
+                  {"track_index": 3, "clip": "JPT_0049A_020_v05", "media": None, "start": 206, "end": 275,
+                   "duration": 69, "left": 0},
+                  {"track_index": 3, "clip": "JPT_0049A_020_v05", "media": None, "start": 300, "end": 320,
+                   "duration": 20, "left": 200}]
+        merged = xw.merge_pieces(pieces)
+        check(len(merged) == 3 and merged[0]["start"] == 100 and merged[0]["end"] == 206
+              and merged[0]["duration"] == 106 and merged[0]["pieces"] == 3, "3 Stuecke -> ein Shot 100-206")
+        check(merged[1]["end"] == 275 and merged[2]["start"] == 300, "Luecke/Sprung bleibt getrennt")
+        st = xw.merge_settings({"start_frame": 99, "presets": [{"id": "thumbs", "size": 99}]})
+        check(st["start_frame"] == 1001 and xw.preset(st, "thumbs")["size"] == 480,
+              "gekappte 99 werden zu 1001 und 480")
+
         # Einstellungen
         sp = os.path.join(tmp, "s", "p.json")
         xw.preset(settings, "copy")["path"] = "{projectroot}/X/{shot}/{filename}"
