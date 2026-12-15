@@ -1362,7 +1362,7 @@ def nuke_script(task, settings, fps=24):
 # --------------------------------------------------------------------------------------
 
 NUKE_RUNNER = r'''# -*- coding: utf-8 -*-
-# Von "VFX Export" erzeugt. Laeuft in Nuke im Terminalmodus: Nuke.exe -t runner.py jobs.json
+# Von "VFX Export" erzeugt. Laeuft in Nuke im Terminalmodus: Nuke.exe -t -i runner.py jobs.json (-i: normale Lizenz statt Render-Lizenz)
 import json, os, sys, traceback
 import nuke
 
@@ -1527,7 +1527,7 @@ def write_batch(tasks, settings, workdir):
         with open(runner, "w", encoding="utf-8") as fh:
             fh.write(NUKE_RUNNER)
         lines += ["echo.", "echo Nuke im Hintergrund: {} Jobs".format(len(jobs)),
-                  '"{}" -t "{}" "{}"'.format(find_nuke(settings), runner, job_file)]
+                  '"{}" -t -i "{}" "{}"'.format(find_nuke(settings), runner, job_file)]
     lines += ["echo.", "echo Fertig.", "pause"]
     if len(lines) <= 8 and not jobs:
         return None, jobs
