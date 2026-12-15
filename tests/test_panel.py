@@ -112,6 +112,10 @@ def main():
               "gespeicherte Position (Dict wie UIManager) wird genommen")
         check(vp.start_geometry([5000, 50, 240, 700], area) == geo, "Position ausserhalb des Bildschirms: rechter Rand")
 
+        check(vp.scale_area((0, 0, 3840, 2088), 144) == (0, 0, 2560, 1392), "4K mit 150 %: Qt-Koordinaten 2560 breit")
+        check(vp.start_geometry([3583, 70, 240, 720], (0, 0, 2560, 1392))[0] < 2560 - 240,
+              "alte Position aus echten Pixeln wird verworfen")
+
         # ---- Info
         out30, _out40, _mov = tv.build_tree(tmp)
         v2 = tv.mpi_for_seq(os.path.join(out30, "JPT_0001_030_v02"), "JPT_0001_030_v02.", ".exr", 1005, 1020)

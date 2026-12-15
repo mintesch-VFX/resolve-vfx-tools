@@ -103,16 +103,57 @@ def save_panel_settings(data):
 
 
 def work_area():
-    """Arbeitsbereich des Hauptbildschirms ohne Taskleiste: (links, oben, rechts, unten)."""
+    """Arbeitsbereich des Hauptbildschirms ohne Taskleiste in Qt-Koordinaten: (links, oben, rechts, unten).
+
+    Windows liefert echte Pixel, Qt (und damit Geometry) rechnet bei Skalierung in logischen Pixeln.
+    Bei 4K mit 150 % ist der Bildschirm fuer Qt also nur 2560 breit. Deshalb durch DPI/96 teilen."""
     try:
         import ctypes
         from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        old_ctx = None
+        try:
+            user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+            user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            # Echte Pixel abfragen, egal wie der Prozess eingestellt ist (PER_MONITOR_AWARE_V2 = -4)
+            old_ctx = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            old_ctx = None
         rect = wintypes.RECT()
-        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
-            return rect.left, rect.top, rect.right, rect.bottom
+        ok = user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0)
+        try:
+            dpi = int(user32.GetDpiForSystem()) or 96
+        except Exception:
+            dpi = 96
+        if old_ctx:
+            try:
+                user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(old_ctx))
+            except Exception:
+                pass
+        if ok:
+            return scale_area((rect.left, rect.top, rect.right, rect.bottom), dpi)
     except Exception:
         pass
     return 0, 0, 1920, 1040
+
+
+def scale_area(area, dpi):
+    f = 96.0 / (dpi or 96)
+    return tuple(int(round(v * f)) for v in area)
+
+
+def panel_log(text):
+    """Kurzes Protokoll neben den Einstellungen, zum Nachsehen wenn das Panel nicht erscheint."""
+    try:
+        path = os.path.join(os.path.dirname(panel_settings_file()), "vfx_panel.log")
+        if not os.path.isdir(os.path.dirname(path)):
+            os.makedirs(os.path.dirname(path))
+        if os.path.isfile(path) and os.path.getsize(path) > 200000:
+            os.remove(path)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("{}  {}\n".format(time.strftime("%Y-%m-%d %H:%M:%S"), text))
+    except Exception:
+        pass
 
 
 def default_geometry(area=None):
@@ -258,7 +299,9 @@ def show_panel(g):
         ui.Label({"ID": "Status", "Text": "", "WordWrap": True, "Weight": 0}),
         ui.Button({"ID": "BtnClose", "Text": "Panel schliessen", "Weight": 0}),
     ]
-    geo = start_geometry(settings.get("geometry"))
+    area = work_area()
+    geo = start_geometry(settings.get("geometry"), area)
+    panel_log("Start, Bildschirm {} Panel {}".format(area, geo))
     props = {"ID": "VFXPanel", "WindowTitle": "VFX", "Geometry": geo}
     if STAY_ON_TOP:
         props["WindowFlags"] = {"Window": True, "WindowStaysOnTopHint": True}
@@ -306,7 +349,8 @@ def show_panel(g):
             if items["Live"].Checked:
                 update_info()
         disp.On.VFXPanelTimer.Timeout = tick
-    except Exception:
+    except Exception as exc:
+        panel_log("Kein Timer: {}".format(exc))
         timer = None
 
     def set_enabled(on):
@@ -339,17 +383,20 @@ def show_panel(g):
             disp.RunLoop()
             _timer(timer, "Stop")
             if state["closed"] or not state["action"]:
+                panel_log("Ende ({})".format("geschlossen" if state["closed"] else "Schleife ohne Aktion beendet"))
                 break
             bid = state["action"]
             label = next(t for _g, bs in PANEL_GROUPS for b, t, _tip in bs if b == bid)
             state["busy"] = True
             set_enabled(False)
             items["Status"].Text = label + " ..."
+            panel_log("Aktion " + bid)
             try:
                 actions[bid](g)
                 items["Status"].Text = "{}: fertig ({})".format(label, time.strftime("%H:%M"))
             except Exception as exc:
                 import traceback
+                panel_log("Fehler {}: {}".format(bid, traceback.format_exc()))
                 items["Status"].Text = "{}: Fehler".format(label)
                 show_popup(g, "VFX Panel", "{}: {}\n\n{}".format(label, exc, traceback.format_exc()))
             state["busy"] = False
@@ -375,4 +422,5 @@ def run_panel(g):
         show_panel(g)
     except Exception as exc:
         import traceback
+        panel_log("Fehler: " + traceback.format_exc())
         show_popup(g, "VFX Panel", "Fehler: {}\n\n{}".format(exc, traceback.format_exc()))
