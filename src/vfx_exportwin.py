@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 
 from vfx_versions_core import *  # noqa: F401,F403  BUILD:STRIP
 from vfx_versions_core import (Media, scan_dir, identify_media, display_name, last_version_token,  # BUILD:STRIP
@@ -1500,9 +1501,6 @@ def only_one_on(settings, keep=None):
     return keep
 
 
-SAVE_DEFAULT = "__save_default__"
-
-
 def show_window(g):
     resolve = get_resolve(g)
     session = ResolveSession(resolve)
@@ -1546,6 +1544,9 @@ def show_window(g):
         ui.Label({"ID": "Status", "Text": "", "Weight": 1}),
         ui.Button({"ID": "BtnPreview", "Text": "Preview", "Weight": 0}),
         ui.Button({"ID": "BtnExport", "Text": "Export", "Weight": 0}),
+        ui.Button({"ID": "BtnOverwrite", "Text": "Export + Overwrite", "Weight": 0, "Enabled": False,
+                   "ToolTip": "Nuke scripts that already exist are rewritten, a backup .bak_<date> is saved next to "
+                              "each first. 'Export' skips them."}),
         ui.Button({"ID": "BtnClose", "Text": "Close", "Weight": 0})])
     win_ = disp.AddWindow({"ID": "VFXExportWin", "WindowTitle": "VFX Export", "Geometry": [120, 80, 1400, 820]},
                           [ui.VGroup([top, general] + rows + [tokens, tree, buttons])])
@@ -1589,8 +1590,12 @@ def show_window(g):
                 it.Text[i] = str(val)
             tree.AddTopLevelItem(it)
         bad = sum(1 for t in tasks if t.problem)
-        items["Status"].Text = "Scope: {}.  {} tasks{}".format(
-            scope, len(tasks), ", {} with problems".format(bad) if bad else "")
+        existing = existing_nuke_tasks(tasks)
+        items["BtnOverwrite"].Enabled = bool(existing)
+        items["Status"].Text = "Scope: {}.  {} tasks{}{}".format(
+            scope, len(tasks), ", {} with problems".format(bad) if bad else "",
+            ".  {} Nuke script(s) exist: 'Export' skips them, 'Export + Overwrite' rewrites them (backup .bak)".format(
+                len(existing)) if existing else "")
 
     def show_source():
         items["Source"].Text = ("Settings: this project" if state["source"] == "projekt"
@@ -1605,10 +1610,20 @@ def show_window(g):
         items["Status"].Text = "Saved for project: " + path
 
     def save_default(ev=None):
-        # ask first: the confirmation window opens after ExitLoop, never in the handler
-        state["settings"] = read_ui(items, state["settings"])
-        state["pick"] = SAVE_DEFAULT
-        disp.ExitLoop()
+        # Confirmation inside this window (click twice): a second window from here hung Resolve on 15.12.2026
+        now = time.time()
+        if now - state.get("confirm_default", 0) > 6:
+            state["confirm_default"] = now
+            items["BtnSaveDefault"].Text = "Sure? Click again"
+            items["Status"].Text = ("Click 'Sure? Click again' within 6 seconds to overwrite the default settings "
+                                    "for all new projects.")
+            return
+        state["confirm_default"] = 0
+        items["BtnSaveDefault"].Text = "Save as Default"
+        s = read_ui(items, state["settings"])
+        state["settings"] = s
+        path = save_settings(s)
+        items["Status"].Text = "Saved as default: " + path
 
     def export(ev=None):
         # Nur planen und Fenster schliessen. Exportiert wird erst nach dem Ende der
@@ -1619,6 +1634,10 @@ def show_window(g):
         save_settings(state["settings"], project_settings_path(session.project))
         state["export"] = True
         disp.ExitLoop()
+
+    def export_overwrite(ev=None):
+        state["overwrite"] = True
+        export()
 
     def close(ev=None):
         disp.ExitLoop()
@@ -1648,6 +1667,7 @@ def show_window(g):
     win_.On.BtnSave.Clicked = save
     win_.On.BtnSaveDefault.Clicked = save_default
     win_.On.BtnExport.Clicked = export
+    win_.On.BtnOverwrite.Clicked = export_overwrite
     win_.On.BtnClose.Clicked = close
     win_.On.VFXExportWin.Close = close
     show_source()
@@ -1659,16 +1679,6 @@ def show_window(g):
         field = state["pick"]
         if not field:
             break
-        if field == SAVE_DEFAULT:
-            if ask_yes_no(g, fu, "Save as Default",
-                          "Overwrite the default settings for all new projects with the current settings?\n\n"
-                          "Projects with their own settings (Save for Project) are not affected.",
-                          "Save as Default", "Cancel", (500, 350, 520, 200)):
-                path = save_settings(state["settings"])
-                items["Status"].Text = "Saved as default: " + path
-            else:
-                items["Status"].Text = "Default not changed"
-            continue
         new = pick_for_field(fu, field, items[field].Text.strip(), items["projectroot"].Text.strip(),
                              state["tasks"])
         if new:
@@ -1680,8 +1690,8 @@ def show_window(g):
     s = state["settings"]
     clips, all_clips, scope = collect_clips(session, s)
     backups = []
-    existing = existing_nuke_tasks(state["tasks"])
-    if existing and ask_overwrite(g, fu, [t.target for t in existing]):
+    # Overwrite was chosen with the button in the window: no second window here (hang on 15.12.2026)
+    if state.get("overwrite") and existing_nuke_tasks(state["tasks"]):
         backups = allow_overwrite(state["tasks"])
     report = execute(session, state["tasks"], dict(s, _all_clips=all_clips))
     report.info.append("Scope: {}\n".format(scope))

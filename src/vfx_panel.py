@@ -412,10 +412,21 @@ def show_panel(g):
     update_info()
     win.Show()
     try:
+        stray = 0
         while True:
             state["action"] = None
             _timer(timer, "Start")
-            disp.RunLoop()
+            try:
+                disp.RunLoop()
+            except KeyError as exc:
+                # A late event of a window that is already gone (KeyError 'On' in Dispatch, 15.12.2026).
+                # Ignore it and keep the panel alive instead of ending in an error popup.
+                stray += 1
+                panel_log("Ignored stray event {}: {}".format(stray, exc))
+                _timer(timer, "Stop")
+                if stray < 20 and not state["closed"]:
+                    continue
+                raise
             _timer(timer, "Stop")
             if state["closed"] or not state["action"]:
                 panel_log("End ({})".format("closed" if state["closed"] else "loop ended without action"))
