@@ -106,7 +106,7 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 |---|---|
 | 00 EXR Copy | copies the frames of the cut plus all source handles (at most 48 per side) with original names, robocopy in the background |
 | 01 Denoise | renders in the background in Nuke with your **Neat template**: a .nk with exactly one Read, your Neat setup and one Write. The script fills in path, frames and target, the .nk is saved next to the result |
-| 02 Nuke Script | writes `{shot}_comp_{version}.nk` like Nuke Studio (Reads per track, HiddenOUT for the listed tracks, AddTimeCode1, Write_exr). Then your ShotSetup (F3) incl. DasGrain Analyze runs in the background. Reads point to the copy or denoise if they run along or already exist. Existing .nk are only overwritten after asking, with a backup `.bak_<date>` first |
+| 02 Nuke Script | writes `{shot}_comp_{version}.nk` like Nuke Studio (Reads per track, a HiddenOUT for every track except those in "HiddenOUT except", AddTimeCode1, Write_exr). Then your ShotSetup (F3) incl. DasGrain Analyze runs in the background. Reads point to the copy or denoise if they run along or already exist. Existing .nk are only overwritten after asking, with a backup `.bak_<date>` first |
 | 03 Nuke Script Render | renders the existing scripts of the shots in the background (Write_exr), fixed version or Latest |
 | 04 Review MOV | render jobs in the render queue, DNxHD 220x or H.264, 1920x1080 |
 | 05 EXR Delivery | copies the whole sequence (or the cut) |

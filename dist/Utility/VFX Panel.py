@@ -838,7 +838,7 @@ import tempfile
 # --------------------------------------------------------------------------------------
 
 DEFAULT_SETTINGS = {
-    "version": 3,
+    "version": 4,
     "projectroot": "",            # leer = alles vor \SCENES\ im Pfad des Clips
     "nuke_exe": "",               # leer = neueste C:\Program Files\Nuke17*\Nuke17*.exe
     "nuke_dir": r"G:\Meine Ablage\StockFootage\nuke_Min",
@@ -854,7 +854,7 @@ DEFAULT_SETTINGS = {
         {"id": "nuke", "name": "02 Nuke Script", "on": False, "tracks": "",
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk",
          "write": "{projectroot}/SCENES/{shot}/OUT/{shot}_{version}/{shot}_{version}_####.exr",
-         "nkversion": "v01", "hidden": "BG, BG_denoise", "shotsetup": True},
+         "nkversion": "v01", "hidden_except": "", "shotsetup": True},
         {"id": "render", "name": "03 Nuke Script Render", "on": False, "tracks": "",
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk", "nkversion": "v01",
          "latest": False},
@@ -1473,7 +1473,8 @@ def nuke_script(task, settings, fps=24):
     fps_s = ("%g" % float(fps))
     out = ["#! C:/Program Files/Nuke17.0v2/nuke-17.0.2.dll -nx", "version " + NK_VERSION]
     out.append(ROOT_TEMPLATE.format(name=_q(task.target), first=first, last=last, w=w, h=h, fps=fps_s))
-    hidden = [t.lower() for t in split_tracks(preset(settings, "nuke").get("hidden"))]
+    # every track gets a HiddenOUT, except the tracks listed in "HiddenOUT except" (e.g. REF)
+    no_hidden = [t.lower() for t in split_tracks(preset(settings, "nuke").get("hidden_except"))]
     n = len(task.extra["reads"])
     x0 = 140
     last_x = x0 + 410 * (n - 1)
@@ -1511,7 +1512,7 @@ def nuke_script(task, settings, fps=24):
                    "  {{set hiero/clip {clip}}}\n }}\n name ModifyMetaData{i}\n xpos {x}\n ypos 346\n}}".format(
                        shot=_q(m["shot"]), track=_q(c["track"]), clip=_q(c["clip"]), i=i + 1, x=x))
         y = 386
-        if (c["track"] or "").lower() in hidden:
+        if (c["track"] or "").lower() not in no_hidden:
             out.append(HIDDEN_OUT.format(track=node_name(c["track"]), x=x, y=y).rstrip("\n"))
             y += 40
         if r["range"]:
@@ -2106,10 +2107,11 @@ def _ui_row_preset(ui, p):
             _pick_button(ui, "write_nuke"),
             ui.Label({"Text": "{version}", "Weight": 0}),
             ui.LineEdit({"ID": "nkversion_nuke", "Text": p.get("nkversion", "v01"), "Weight": 0,
-                         "MaximumSize": [50, 24]}),
-            ui.Label({"Text": "HiddenOUT", "Weight": 0}),
-            ui.LineEdit({"ID": "hidden_nuke", "Text": p.get("hidden", ""), "Weight": 0,
-                         "MinimumSize": [120, 24], "MaximumSize": [160, 24]}),
+                         "MinimumSize": [70, 24], "MaximumSize": [70, 24]}),
+            ui.Label({"Text": "HiddenOUT except", "Weight": 0}),
+            ui.LineEdit({"ID": "hidden_nuke", "Text": p.get("hidden_except", ""), "Weight": 0,
+                         "MinimumSize": [120, 24], "MaximumSize": [160, 24], "PlaceholderText": "none, e.g. REF",
+                         "ToolTip": "Every track gets a HiddenOUT, except the tracks listed here"}),
             ui.CheckBox({"ID": "shotsetup_nuke", "Text": "F3 ShotSetup in the background",
                          "Checked": bool(p.get("shotsetup", True)), "Weight": 0})]))
     if pid == "render":
@@ -2118,7 +2120,7 @@ def _ui_row_preset(ui, p):
             ui.Label({"Text": "renders existing scripts (Write_exr, path from 02) in the background.  {version}",
                       "Weight": 0}),
             ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
-                         "MaximumSize": [50, 24],
+                         "MinimumSize": [70, 24], "MaximumSize": [70, 24],
                          "ToolTip": "Then bring them in with VFX Import > 03 Nuke Script Render"}),
             ui.CheckBox({"ID": "latest_render", "Text": "Latest", "Checked": bool(p.get("latest")), "Weight": 0,
                          "ToolTip": "Per shot the highest existing script version instead of the version on the left"}),
@@ -2149,7 +2151,7 @@ def read_ui(items, settings):
         if pid == "nuke":
             p["write"] = items["write_nuke"].Text.strip()
             p["nkversion"] = items["nkversion_nuke"].Text.strip() or "v01"
-            p["hidden"] = items["hidden_nuke"].Text.strip()
+            p["hidden_except"] = items["hidden_nuke"].Text.strip()
             p["shotsetup"] = bool(items["shotsetup_nuke"].Checked)
         if pid == "render":
             p["nkversion"] = items["nkversion_render"].Text.strip() or "v01"
@@ -2169,7 +2171,8 @@ PICKERS.update(dict(("path_" + pid, "dir_tpl") for pid in PRESET_IDS))
 
 def _pick_button(ui, field):
     tip = "Choose file" if PICKERS[field].startswith("file") else "Choose folder"
-    return ui.Button({"ID": "Pick_" + field, "Text": u"\U0001F4C1", "Weight": 0, "MinimumSize": [30, 24],
+    # plain "..." like Resolve's own browse buttons (the folder emoji showed up yellow)
+    return ui.Button({"ID": "Pick_" + field, "Text": "...", "Weight": 0, "MinimumSize": [30, 24],
                       "MaximumSize": [34, 28], "ToolTip": tip})
 
 

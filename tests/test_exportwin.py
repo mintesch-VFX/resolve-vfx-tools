@@ -133,8 +133,11 @@ def main():
         shutil.rmtree(half)
 
         text = xw.nuke_script(nk, settings, 24)
-        check("name BG_HiddenOUT" in text and "name BG_denoise_HiddenOUT" in text and "VFX_HiddenOUT" not in text,
-              "HiddenOUT nur fuer BG und BG_denoise")
+        check("name BG_HiddenOUT" in text and "name BG_denoise_HiddenOUT" in text and "name VFX_HiddenOUT" in text,
+              "HiddenOUT for every track")
+        xw.preset(settings, "nuke")["hidden_except"] = "VFX"
+        check("VFX_HiddenOUT" not in xw.nuke_script(nk, settings, 24), "HiddenOUT except VFX")
+        xw.preset(settings, "nuke")["hidden_except"] = ""
         check("label \"<center>JPT_0016_010_Render\"" in text, "Render-Backdrop fuer ShotSetup")
         check(text.count("TimeClip {") == 3 and "name AddTimeCode1" in text and "name Write_exr" in text
               and "name Viewer1" in text, "TimeClips, AddTimeCode1, Write_exr, Viewer1 wie v00")
