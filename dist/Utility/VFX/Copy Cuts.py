@@ -2176,9 +2176,10 @@ def copy_cuts(session, cut_track, ref_track, report):
         except Exception:
             first = 0
         # Resolve 21.1.2: startFrame als Frame-Nummer, endFrame exklusiv (live geprueft 15.12.2026)
-        tries = [mode] if mode is not None else ([(first, 0), (first, -1)] if first else []) + [(0, 0), (0, -1)]
+        tries = [mode] if mode is not None else [("frame", 0), ("frame", -1), ("zero", 0), ("zero", -1)]
         item = None
-        for base, extra in tries:
+        for kind, extra in tries:
+            base = first if kind == "frame" else 0  # pro Clip, jede Referenz hat ihre eigene erste Frame-Nummer
             res = pool.AppendToTimeline([{"mediaPoolItem": mpi, "startFrame": base + off,
                                           "endFrame": base + off + length + extra, "mediaType": 1,
                                           "trackIndex": target, "recordFrame": rec}]) or []
@@ -2188,7 +2189,7 @@ def copy_cuts(session, cut_track, ref_track, report):
             ok = int(cand.GetStart()) == rec and int(round(cand.GetLeftOffset() or 0)) == off \
                 and int(round(cand.GetDuration())) == length
             if ok:
-                item, mode = cand, (base, extra)
+                item, mode = cand, (kind, extra)
                 break
             tl.DeleteClips([cand], False)
         name = clean_clip_name(cp.GetName())

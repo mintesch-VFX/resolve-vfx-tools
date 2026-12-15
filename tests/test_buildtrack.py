@@ -138,7 +138,10 @@ def main():
         tv.touch_seq(fg_dir, "A001C003_250820_R1AB.", ".exr", 1001, 1128)
         m_cam = i_bg.mpi
         i_fg = tw.Item("JPT_0016_010_FG", m_cam, 15, 128, 86400, 2)
-        tl.tracks = {1: [i_bg], 2: [i_fg], 3: [i_vfx]}
+        cp2 = os.path.join(root, "SCENES", "JPT_0016_020", "FOOTAGE", "JPT_0016_020_BG")
+        tv.touch_seq(cp2, "A001C003_250820_R1AB.", ".exr", 1026, 1045)
+        i_bg2 = tw.Item("JPT_0016_020_BG", m_cam, 40, 20, 86528, 1)
+        tl.tracks = {1: [i_bg, i_bg2], 2: [i_fg], 3: [i_vfx]}
         i_vfx.track = 3
         tl.names = {1: "BG", 2: "FG", 3: "VFX"}
         dp.preset(settings, "copy")["tracks"] = "BG, FG"
@@ -147,7 +150,9 @@ def main():
             dp.build_track(session, settings, pid, rep)
         order = [tl.names[i] for i in sorted(tl.names)]
         check(order == ["BG", "BG_denoise", "BG_copy", "FG", "FG_copy", "VFX"], "Spuren: {}".format(order))
-        check(all(len(tl.tracks[i]) == 1 for i in tl.tracks), "auf jeder Spur genau ein Clip")
+        check([len(tl.tracks[i]) for i in sorted(tl.tracks)] == [2, 1, 2, 1, 1, 1],
+              "BG_copy hat beide Clips, auch mit anderer erster Frame-Nummer: {}".format(
+                  [len(tl.tracks[i]) for i in sorted(tl.tracks)]))
         fgc = tl.tracks[order.index("FG_copy") + 1][0]
         check(fgc.name == "JPT_0016_010_FG_copy" and fgc.GetMediaPoolItem().first + fgc.left == 1001,
               "FG_copy framegenau ueber FG")

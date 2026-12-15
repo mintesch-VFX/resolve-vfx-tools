@@ -2205,10 +2205,13 @@ def ensure_track(tl, src_index, name, report):
 def place(session, pool, mpi, track, rec, off, length, first, mode):
     """Clip anlegen und pruefen. Resolve 21.1.2 will bei Sequenzen startFrame als Frame-Nummer und
     endFrame exklusiv (live geprueft 15.12.2026). Andere Varianten nur als Rueckfall.
-    mode = (Basis, Zuschlag am Ende), wird nach dem ersten Treffer wiederverwendet."""
+    mode = (Art der Basis, Zuschlag am Ende), wird nach dem ersten Treffer wiederverwendet."""
     tl = session.timeline
-    tries = [mode] if mode is not None else [(first, 0), (first, -1), (0, 0), (0, -1)]
-    for base, extra in tries:
+    variants = [("frame", 0), ("frame", -1), ("zero", 0), ("zero", -1)]
+    tries = [mode] if mode is not None else variants
+    for kind, extra in tries:
+        # Basis pro Clip neu: jede Sequenz hat ihre eigene erste Frame-Nummer
+        base = first if kind == "frame" else 0
         res = pool.AppendToTimeline([{"mediaPoolItem": mpi, "startFrame": base + off,
                                       "endFrame": base + off + length + extra, "mediaType": 1,
                                       "trackIndex": track, "recordFrame": rec}]) or []
@@ -2217,7 +2220,7 @@ def place(session, pool, mpi, track, rec, off, length, first, mode):
             continue
         if (int(cand.GetStart()) == rec and int(round(cand.GetLeftOffset() or 0)) == off
                 and int(round(cand.GetDuration())) == length):
-            return cand, (base, extra)
+            return cand, (kind, extra)
         tl.DeleteClips([cand], False)
     return None, mode
 
