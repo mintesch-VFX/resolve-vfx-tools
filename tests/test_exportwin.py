@@ -152,12 +152,15 @@ def main():
         check(os.path.isfile(nk.target), ".nk geschrieben")
         check(i_bg.exported and i_bg.exported[0][1]["maxDimension"] == 480, "Thumbnail 480 vom BG-Clip")
         bat = [d for d in report.done if d.startswith("Hintergrund")]
-        check(bat and "1 Kopien, 2 Nuke-Jobs" in bat[0], "Batch: 1 Kopie, Denoise + ShotSetup: " + str(bat))
+        check(bat and "1 Kopien, 3 Nuke-Jobs" in bat[0], "Batch: 1 Kopie, Denoise + ShotSetup + Render: " + str(bat))
         batfile = bat[0].split("(")[-1].rstrip(")")
         body = open(batfile, encoding="utf-8").read()
         check(body.index("robocopy") < body.index("-t "), "erst kopieren, dann Nuke")
         check(body.count("A001C003_250820_R1AB.") >= 128, "128 Frames in der Kopierliste")
         jobs = open(os.path.join(os.path.dirname(batfile), "nuke_jobs.json"), encoding="utf-8").read()
+        import json as _json
+        order = [j["type"] for j in _json.loads(jobs)["jobs"]]
+        check(order == ["denoise", "shotsetup", "render"], "Reihenfolge Denoise, ShotSetup, Render: {}".format(order))
         check(jobs.index('"denoise"') < jobs.index('"shotsetup"'), "Denoise vor ShotSetup (Analyze braucht Frames)")
 
         # nicht ueberschreiben
@@ -291,6 +294,30 @@ def main():
           "alte Einstellungen: Copy und Denoise auf Handles der Quelle umgestellt")
     long = {"media": xw.Media("d", "a.", ".exr", frames=list(range(1, 5001)), pad=4), "left": 2000, "duration": 100}
     check(xw.source_range(long, "auto", 0) == (2001 - 48, 2100 + 48), "langes Kamera-Original: hoechstens 48 Handles")
+    class Proj(object):
+        def GetName(self):
+            return "JACKPOT VFX/05"
+
+        def GetUniqueId(self):
+            return "a1b2-c3d4-e5f6-7788-99aa"
+    tmp2 = tempfile.mkdtemp()
+    old = os.environ.get("APPDATA")
+    os.environ["APPDATA"] = tmp2
+    try:
+        st, src = xw.load_project_settings(Proj())
+        check(src == "standard", "ohne Projektdatei: Standard")
+        xw.preset(st, "nuke")["nkversion"] = "v07"
+        xw.save_settings(st, xw.project_settings_path(Proj()))
+        st2, src2 = xw.load_project_settings(Proj())
+        check(src2 == "projekt" and xw.preset(st2, "nuke")["nkversion"] == "v07", "Projekt-Einstellungen geladen")
+        check(xw.preset(xw.load_settings(), "nuke")["nkversion"] != "v07", "Standard bleibt unberuehrt")
+        check(os.path.basename(xw.project_settings_path(Proj())) == "JACKPOT_VFX_05_a1b2c3d4e5f6.json", "Dateiname aus Name und ID")
+    finally:
+        if old is None:
+            del os.environ["APPDATA"]
+        else:
+            os.environ["APPDATA"] = old
+        shutil.rmtree(tmp2, ignore_errors=True)
     print("\n{} Fehler".format(check.failed))
     return check.failed
 

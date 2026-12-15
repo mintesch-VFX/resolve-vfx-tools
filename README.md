@@ -68,8 +68,12 @@ bleibt das Skript beim Format des Clips in der Timeline.
 
 Ein Fenster für alle Nuke-Studio-Presets. Jede Zeile: Haken an/aus, **Spuren** (Resolve-Spurnamen mit Komma,
 leer = alle) und das **Zielpfad-Feld mit Tokens**, das Du vor jedem Export ändern kannst.
-„Vorschau“ zeigt jeden Clip mit Shot, Spur und Zielpfad. „Einstellungen speichern“ merkt sich alles in
-`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_export_presets.json`.
+„Vorschau“ zeigt jeden Clip mit Shot, Spur und Zielpfad.
+
+**Einstellungen:** Standard für neue Projekte in `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_export_presets.json`,
+pro Resolve-Projekt in `VFX Tools\projects\<Projekt>_<ID>.json`. Das Fenster zeigt unten, welche gerade gelten.
+„Fürs Projekt speichern“ und „Als Standard speichern“ schreiben die jeweilige Datei. Beim Exportieren merkt sich
+das Projekt seine Einstellungen automatisch, der Standard bleibt dabei unverändert.
 
 Hinter jedem Pfadfeld sitzt ein Ordner-Knopf mit dem Auswahldialog von Resolve:
 * {projectroot}, nuke_Min, Nuke: absoluter Pfad.

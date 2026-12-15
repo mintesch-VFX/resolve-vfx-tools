@@ -50,7 +50,7 @@ DEFAULT_SETTINGS = {
         {"id": "nuke", "name": "02 Nuke-Skript", "on": False, "tracks": "",
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk",
          "write": "{projectroot}/SCENES/{shot}/OUT/{shot}_{version}/{shot}_{version}_####.exr",
-         "nkversion": "v01", "hidden": "BG, BG_denoise", "shotsetup": True},
+         "nkversion": "v01", "hidden": "BG, BG_denoise", "shotsetup": True, "render": True},
         {"id": "review", "name": "03 Review-MOV", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-review/{clip}.mov",
          "codec": "DNxHD"},
@@ -80,6 +80,34 @@ def settings_path():
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
     return os.path.join(base, "Blackmagic Design", "DaVinci Resolve", "Support", "VFX Tools",
                         "vfx_export_presets.json")
+
+
+def project_key(project):
+    """Dateiname fuer die Einstellungen eines Resolve-Projekts: Name plus ID (Namen koennen doppelt sein)."""
+    try:
+        name = project.GetName() or "Projekt"
+    except Exception:
+        name = "Projekt"
+    try:
+        uid = project.GetUniqueId() or ""
+    except Exception:
+        uid = ""
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "Projekt"
+    return safe + ("_" + re.sub(r"[^A-Za-z0-9]+", "", uid)[:12] if uid else "")
+
+
+def project_settings_path(project):
+    return os.path.join(os.path.dirname(settings_path()), "projects", project_key(project) + ".json")
+
+
+def load_project_settings(project):
+    """Einstellungen fuer ein Projekt: eigene, sonst die Standard-Einstellungen.
+    Liefert (settings, 'projekt' oder 'standard')."""
+    if project is not None:
+        path = project_settings_path(project)
+        if os.path.isfile(path):
+            return load_settings(path), "projekt"
+    return load_settings(), "standard"
 
 
 def merge_settings(saved):
@@ -689,11 +717,32 @@ def shotsetup(job):
             raise RuntimeError("Gespeichertes Skript enthaelt kein DasGrain1")
 
 
+def render(job):
+    nuke.scriptClear()
+    nuke.scriptOpen(job["nk"])
+    w = nuke.toNode(job.get("write") or "Write_exr")
+    if w is None:
+        raise RuntimeError("Kein Write-Node %s im Skript" % job.get("write"))
+    a = int(nuke.root()["first_frame"].value())
+    b = int(nuke.root()["last_frame"].value())
+    try:
+        w["create_directories"].setValue(True)
+    except Exception:
+        pass
+    d = os.path.dirname(w["file"].evaluate(a) or "")
+    if d and not os.path.isdir(d):
+        os.makedirs(d)
+    print("    rendere %s %d-%d" % (w["file"].value(), a, b))
+    nuke.execute(w, a, b)
+
+
+RUNNERS = {"denoise": lambda j: denoise(j), "shotsetup": lambda j: shotsetup(j), "render": lambda j: render(j)}
+
 for job in cfg["jobs"]:
     print("")
     print("=== %s: %s" % (job["type"], job.get("label", "")))
     try:
-        (denoise if job["type"] == "denoise" else shotsetup)(job)
+        RUNNERS[job["type"]](job)
         print("    fertig")
     except Exception:
         fails += 1
@@ -768,6 +817,11 @@ def write_batch(tasks, settings, workdir):
         if t.problem or t.extra.get("pid") != "nuke" or not preset(settings, "nuke").get("shotsetup"):
             continue
         jobs.append({"type": "shotsetup", "label": os.path.basename(t.target), "nk": t.target})
+    for t in tasks:
+        # v00 rendern: nach allen ShotSetups (DasGrain-Analyse muss vorher fertig sein)
+        if t.problem or t.extra.get("pid") != "nuke" or not preset(settings, "nuke").get("render"):
+            continue
+        jobs.append({"type": "render", "label": os.path.basename(t.target), "nk": t.target, "write": "Write_exr"})
     if jobs:
         nuke_dir = settings.get("nuke_dir") or ""
         cfg = {"plugin_paths": [p for p in (nuke_dir, os.path.join(nuke_dir, "Scripts")) if p],
@@ -1026,7 +1080,11 @@ def _ui_row_preset(ui, p):
             ui.LineEdit({"ID": "hidden_nuke", "Text": p.get("hidden", ""), "Weight": 0,
                          "MinimumSize": [120, 24], "MaximumSize": [160, 24]}),
             ui.CheckBox({"ID": "shotsetup_nuke", "Text": "F3 ShotSetup im Hintergrund",
-                         "Checked": bool(p.get("shotsetup", True)), "Weight": 0})]))
+                         "Checked": bool(p.get("shotsetup", True)), "Weight": 0}),
+            ui.CheckBox({"ID": "render_nuke", "Text": "danach rendern",
+                         "Checked": bool(p.get("render", True)), "Weight": 0,
+                         "ToolTip": "Write_exr im Hintergrund rendern, z.B. v00 zum Pruefen. "
+                                    "Einsetzen danach mit Build Track > 02 Nuke-Render"})]))
     return rows
 
 
@@ -1055,6 +1113,7 @@ def read_ui(items, settings):
             p["nkversion"] = items["nkversion_nuke"].Text.strip() or "v01"
             p["hidden"] = items["hidden_nuke"].Text.strip()
             p["shotsetup"] = bool(items["shotsetup_nuke"].Checked)
+            p["render"] = bool(items["render_nuke"].Checked)
     return s
 
 
@@ -1201,7 +1260,7 @@ def only_one_on(settings, keep=None):
 def show_window(g):
     resolve = get_resolve(g)
     session = ResolveSession(resolve)
-    settings = load_settings()
+    settings, source = load_project_settings(session.project)
     only_one_on(settings)
     fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
     bmd_mod = g["bmd"]
@@ -1233,7 +1292,11 @@ def show_window(g):
     buttons = ui.HGroup({"Weight": 0}, [
         ui.Label({"ID": "Status", "Text": "", "Weight": 1}),
         ui.Button({"ID": "BtnPreview", "Text": "Vorschau", "Weight": 0}),
-        ui.Button({"ID": "BtnSave", "Text": "Einstellungen speichern", "Weight": 0}),
+        ui.Label({"ID": "Source", "Text": "", "Weight": 0}),
+        ui.Button({"ID": "BtnSave", "Text": "Fuers Projekt speichern", "Weight": 0,
+                   "ToolTip": "Einstellungen nur fuer dieses Resolve-Projekt speichern"}),
+        ui.Button({"ID": "BtnSaveDefault", "Text": "Als Standard speichern", "Weight": 0,
+                   "ToolTip": "Einstellungen als Standard fuer neue Projekte speichern"}),
         ui.Button({"ID": "BtnExport", "Text": "Exportieren", "Weight": 0}),
         ui.Button({"ID": "BtnClose", "Text": "Schliessen", "Weight": 0})])
     win_ = disp.AddWindow({"ID": "VFXExportWin", "WindowTitle": "VFX Export", "Geometry": [120, 80, 1400, 820]},
@@ -1265,7 +1328,7 @@ def show_window(g):
     tree.ColumnCount = 5
     for i, wdt in enumerate((100, 200, 90, 140, 700)):
         tree.ColumnWidth[i] = wdt
-    state = {"tasks": [], "settings": settings}
+    state = {"tasks": [], "settings": settings, "source": source}
 
     def refresh(ev=None):
         s = read_ui(items, state["settings"])
@@ -1284,18 +1347,31 @@ def show_window(g):
         items["Status"].Text = "Auswahl: {}.  {} Aufgaben{}".format(
             scope, len(tasks), ", {} mit Problem".format(bad) if bad else "")
 
+    def show_source():
+        items["Source"].Text = ("Einstellungen: dieses Projekt" if state["source"] == "projekt"
+                                else "Einstellungen: Standard")
+
     def save(ev=None):
         s = read_ui(items, state["settings"])
         state["settings"] = s
+        path = save_settings(s, project_settings_path(session.project))
+        state["source"] = "projekt"
+        show_source()
+        items["Status"].Text = "Fuers Projekt gespeichert: " + path
+
+    def save_default(ev=None):
+        s = read_ui(items, state["settings"])
+        state["settings"] = s
         path = save_settings(s)
-        items["Status"].Text = "Gespeichert: " + path
+        items["Status"].Text = "Als Standard gespeichert: " + path
 
     def export(ev=None):
         # Nur planen und Fenster schliessen. Exportiert wird erst nach dem Ende der
         # Event-Schleife: Render-API und ein zweites Fenster aus einem Button-Handler
         # heraus haben Resolve 21.1.2 abstuerzen lassen.
         refresh()
-        save_settings(state["settings"])
+        # Beim Exportieren merkt sich das Projekt seine Einstellungen, der Standard bleibt unberuehrt
+        save_settings(state["settings"], project_settings_path(session.project))
         state["export"] = True
         disp.ExitLoop()
 
@@ -1325,9 +1401,11 @@ def show_window(g):
         getattr(win_.On, "on_" + pid).Clicked = make_exclusive(pid)
     win_.On.BtnPreview.Clicked = refresh
     win_.On.BtnSave.Clicked = save
+    win_.On.BtnSaveDefault.Clicked = save_default
     win_.On.BtnExport.Clicked = export
     win_.On.BtnClose.Clicked = close
     win_.On.VFXExportWin.Close = close
+    show_source()
     refresh()
     win_.Show()
     while True:

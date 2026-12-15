@@ -14,11 +14,12 @@ Ergebnisse aus den Shot-Ordnern framegenau ueber die Originale in die Timeline l
 import os
 
 from vfx_versions_core import ResolveSession, Report, Media, show_popup, get_resolve, scan_dir  # BUILD:STRIP
-from vfx_exportwin import load_settings, preset, collect_clips, track_matches, _target  # BUILD:STRIP
+from vfx_exportwin import load_project_settings, preset, collect_clips, track_matches, _target, plan_nuke  # BUILD:STRIP
 
 # Preset -> Spur-Endung. Nur Presets, die Bildsequenzen in Shot-Ordner schreiben.
 BUILD_PRESETS = [("copy", "", "00 EXR Copy"), ("denoise", "_denoise", "01 Denoise"),
-                 ("delivery", "_delivery", "04 EXR Delivery")]
+                 ("nuke", "", "02 Nuke-Render"), ("delivery", "_delivery", "04 EXR Delivery")]
+RENDER_TRACK = "VFX"   # Spur fuer die Nuke-Renders (z.B. v00 zum Pruefen)
 BUILD_SUFFIXES = tuple(s for _p, s, _l in BUILD_PRESETS if s) + ("_copy",)
 BUILD_DEFAULT = ("copy", "denoise")
 # Diese Presets ersetzen die Clips auf der Originalspur (gleiches Material, nur an anderem Ort),
@@ -125,8 +126,62 @@ def place(session, pool, mpi, track, rec, off, length, first, mode):
     return None, mode
 
 
+def build_render(session, settings, report):
+    """Renders der Nuke-Skripte (Write aus dem Preset 02) pro Shot auf die Spur VFX legen."""
+    p = preset(settings, "nuke")
+    clips, all_clips, scope = collect_clips(session, settings)
+    tasks = plan_nuke(clips, dict(settings, _all_clips=all_clips), {"nuke": p}, lambda path: False)
+    ver = p.get("nkversion") or "v01"
+    report.info.append("02 Nuke-Render {}: {}, Spur {}".format(ver, scope, RENDER_TRACK))
+    if not tasks:
+        report.info.append("  keine Shots gefunden")
+        return
+    start = int(settings.get("start_frame", 1001))
+    tl = session.timeline
+    track = None
+    mode = None
+    for t in sorted(tasks, key=lambda t: t.clip["start"]):
+        m = t.clip
+        label = "{}_{}".format(m["shot"], ver)
+        write = t.extra.get("write") or ""
+        if not write or t.problem and "existiert schon" not in t.problem:
+            report.errors.append("{}: {}".format(label, t.problem or "kein Write-Pfad"))
+            continue
+        dn, problem = export_media(write.replace("####", "0000"), None)
+        if problem:
+            report.skipped.append("{}: noch nicht gerendert ({})".format(label, problem))
+            continue
+        length = int(m["duration"])
+        if dn.first > start or dn.last < start + length - 1:
+            report.skipped.append("{}: Render hat {}-{}, Shot braucht {}-{}".format(
+                label, dn.first, dn.last, start, start + length - 1))
+            continue
+        missing = [f for f in (dn.missing or []) if start <= f < start + length]
+        if missing:
+            report.skipped.append("{}: {} Frames fehlen (Render laeuft noch?)".format(label, len(missing)))
+            continue
+        if track is None:
+            count = tl.GetTrackCount("video") or 0
+            track = ensure_track(tl, count, RENDER_TRACK, report)
+        if _overlaps_on(tl, track, m["start"], m["end"]):
+            report.skipped.append("{}: auf {} liegt dort schon ein Clip".format(label, RENDER_TRACK))
+            continue
+        mpi = session.find_or_import(dn)
+        item, mode = place(session, session.pool, mpi, track, m["start"], start - dn.first, length, dn.first, mode)
+        if item is None:
+            report.errors.append("{}: konnte nicht in die Timeline gelegt werden".format(label))
+            continue
+        try:
+            item.SetName(label)
+        except Exception:
+            pass
+        report.done.append("{} -> {} ({} Frames)".format(label, RENDER_TRACK, length))
+
+
 def build_track(session, settings, pid, report):
     """Ergebnisse eines Presets einsetzen."""
+    if pid == "nuke":
+        return build_render(session, settings, report)
     suffix, label_p = next((sfx, lab) for p_, sfx, lab in BUILD_PRESETS if p_ == pid)
     p = preset(settings, pid)
     clips, _all, scope = collect_clips(session, settings)
@@ -245,13 +300,14 @@ def ask_presets(g, resolve):
     disp = g["bmd"].UIDispatcher(ui)
     rows = [ui.Label({"Text": "Ergebnisse dieser Exporte ueber die Originale legen:", "Weight": 0})]
     for pid, sfx, lab in BUILD_PRESETS:
-        hint = "ersetzt die Clips auf ihrer Spur" if pid in REPLACE_PRESETS else "Spur <Spur>{}".format(sfx)
+        hint = ("ersetzt die Clips auf ihrer Spur" if pid in REPLACE_PRESETS else
+                "Renders pro Shot auf Spur " + RENDER_TRACK if pid == "nuke" else "Spur <Spur>{}".format(sfx))
         rows.append(ui.CheckBox({"ID": "bt_" + pid, "Text": "{}   ({})".format(lab, hint),
                                  "Checked": pid in BUILD_DEFAULT, "Weight": 0}))
     rows.append(ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "Go", "Text": "Einsetzen"}),
                                           ui.Button({"ID": "Cancel", "Text": "Abbrechen"})]))
     win = disp.AddWindow({"ID": "VFXBuildTrackWin", "WindowTitle": "VFX Build Track",
-                          "Geometry": [400, 300, 420, 190]}, [ui.VGroup(rows)])
+                          "Geometry": [400, 300, 460, 220]}, [ui.VGroup(rows)])
     it = win.GetItems()
     choice = {}
 
@@ -281,7 +337,7 @@ def run_build_track(g, ids=None):
             if not ids:
                 return report
         session = ResolveSession(resolve)
-        settings = load_settings()
+        settings = load_project_settings(session.project)[0]
         for pid in ids:
             build_track(session, settings, pid, report)
         report.info.append("")

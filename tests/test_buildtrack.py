@@ -167,6 +167,25 @@ def main():
         dp.build_track(session, settings, "copy", rep)
         check(not rep.done and any("schon die Kopie" in x for x in rep.skipped), "zweimal: nichts doppelt ersetzt")
 
+        # Nuke-Render v01 pro Shot auf neue Spur VFX
+        shutil.rmtree(tmp)
+        os.makedirs(tmp)
+        session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, True)
+        tl.names = {1: "BG", 2: "COMP"}
+        root = os.path.join(tmp, "JACKPOT")
+        rdir = os.path.join(root, "SCENES", "JPT_0016_010", "OUT", "JPT_0016_010_v01")
+        rep = dp.Report("t", ("a", "b"))
+        dp.build_track(session, settings, "nuke", rep)
+        check(len(tl.tracks) == 2 and any("noch nicht gerendert" in x for x in rep.skipped), "ohne Render: Hinweis, keine Spur")
+        tv.touch_seq(rdir, "JPT_0016_010_v01_", ".exr", 1001, 1128)
+        rep = dp.Report("t", ("a", "b"))
+        dp.build_track(session, settings, "nuke", rep)
+        print(rep.text())
+        check(tl.names.get(3) == "VFX" and len(tl.tracks[3]) == 1, "Spur VFX oben mit einem Clip pro Shot")
+        r = tl.tracks[3][0]
+        check(r.start == 86400 and r.dur == 128 and r.GetMediaPoolItem().first + r.left == 1001 and r.name == "JPT_0016_010_v01",
+              "Render framegenau ab 1001 am Schnitt")
+
         # Denoise zu kurz
         m = dp.Media(os.path.join(tmp, "x"), "a.", ".exr", frames=list(range(1005, 1100)), pad=4)
         c = {"media": dp.Media(tmp, "a.", ".exr", frames=list(range(986, 1144)), pad=4), "left": 15, "duration": 128}
