@@ -72,6 +72,8 @@ def main():
         check(xw.shot_for("JPT_0016_010_v03", vfx, ["BG", "BG_denoise", "VFX"]) == "JPT_0016_010", "Shot aus VFX-Clip")
         check(xw.shot_for("JPT_0016_010_BG_denoise", "", ["BG", "BG_denoise"]) == "JPT_0016_010", "Shot ohne _BG_denoise")
         check(xw.shot_for("JPT_0016_010_BG", "", ["BG", "BG_denoise"]) == "JPT_0016_010", "Shot ohne _BG")
+        check(xw.shot_for("JPT_0016_010_BG_copy", "", ["BG", "BG_denoise"]) == "JPT_0016_010",
+              "Build-Track-Clip _BG_copy auf Spur BG: gleicher Shot")
         check(xw.shot_for("A001C003_250820_R1AB", cam, ["BG"]) == "JPT_0016_010", "Kameraname: Shot aus Ordner")
         check(xw.shot_for("A001C003", "X:/JACKPOT/SCENES/JPT_0001_010/FOOTAGE/A001C003", []) == "JPT_0001_010",
               "Kameraname: Shot aus SCENES-Ordner")

@@ -964,13 +964,26 @@ def _strip_version(name):
     return (name[:m.start()].rstrip("._-") + name[m.end():]).rstrip("._- ")
 
 
+# Endungen, die Build Track und Denoise an Clip- und Spurnamen haengen (JPT_0001_010_BG_copy)
+DERIVED_SUFFIXES = ["denoise", "copy", "delivery"]
+
+
+def _strip_all_suffixes(name, tracks):
+    """Spur- und Build-Track-Endungen abschneiden, bis nichts mehr passt (BG_copy, BG_denoise ...)."""
+    keys = list(tracks or []) + DERIVED_SUFFIXES
+    while True:
+        s = _strip_track_suffix(name, keys)
+        if s == name:
+            return s
+        name = s
+
+
 def shot_for(clip, media_dir, tracks, scenes="SCENES"):
-    """Shotname: aus dem Clipnamen; bei Kameranamen (A001C003) aus den Ordnern."""
+    """Shotname: aus dem Clipnamen; bei Kameranamen (A001C003) aus den Ordnern.
+    Wie in Nuke Studio gehoeren alle Clips mit gleichem Shotnamen zu einem Shot, egal auf welcher Spur."""
     name = clip or ""
     if name and not is_camera_name(name):
-        s = _strip_track_suffix(_strip_version(name), tracks)
-        s = _strip_track_suffix(s, ["denoise"])
-        s = _strip_track_suffix(s, tracks)
+        s = _strip_all_suffixes(_strip_version(name), tracks)
         if s:
             return s
     parts = os.path.normpath(media_dir or "").replace("\\", "/").split("/")
@@ -983,8 +996,7 @@ def shot_for(clip, media_dir, tracks, scenes="SCENES"):
         if not p or p.endswith(":") or is_camera_name(p) or p.lower() in GENERIC_DIRS:
             continue
         if "_" in p and re.search(r"\d", p):
-            s = _strip_track_suffix(_strip_version(p), tracks)
-            return _strip_track_suffix(s, ["denoise"]) or p
+            return _strip_all_suffixes(_strip_version(p), tracks) or p
     return name or "shot"
 
 
