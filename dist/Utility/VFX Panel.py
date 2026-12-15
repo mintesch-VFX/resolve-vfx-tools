@@ -1796,6 +1796,29 @@ def read_ui(items, settings):
     return s
 
 
+def root_hint(tasks):
+    """Startordner fuer den Dialog: automatisch erkannte Projektwurzel des ersten Clips."""
+    for t in tasks or []:
+        root = (t.clip or {}).get("root")
+        if root and os.path.isdir(root):
+            return root
+    return ""
+
+
+def pick_dir(fu, start=""):
+    """Ordnerdialog von Fusion. Liefert den Pfad ohne abschliessenden Trenner, oder ''."""
+    try:
+        path = fu.RequestDir(start or "")
+    except Exception:
+        return ""
+    if not path:
+        return ""
+    path = str(path)
+    while len(path) > 3 and path[-1] in "\\/":
+        path = path[:-1]
+    return path
+
+
 def show_window(g):
     resolve = get_resolve(g)
     session = ResolveSession(resolve)
@@ -1812,6 +1835,8 @@ def show_window(g):
         ui.Label({"Text": "{projectroot}", "Weight": 0}),
         ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
                      "PlaceholderText": "automatisch: alles vor \\SCENES\\"}),
+        ui.Button({"ID": "BtnRoot", "Text": u"\U0001F4C1", "Weight": 0, "MinimumSize": [30, 24],
+                   "MaximumSize": [34, 28], "ToolTip": "Projektordner im Explorer auswaehlen"}),
         ui.Label({"Text": "Startframe", "Weight": 0}),
         ui.SpinBox({"ID": "start_frame", "Minimum": 0,
                     "Maximum": 100000, "Weight": 0, "MinimumSize": [80, 24]}),
@@ -1896,6 +1921,12 @@ def show_window(g):
     def close(ev=None):
         disp.ExitLoop()
 
+    def browse_root(ev=None):
+        # Ordnerdialog erst nach ExitLoop oeffnen, nie im Handler (Absturzregel)
+        state["browse"] = True
+        disp.ExitLoop()
+
+    win_.On.BtnRoot.Clicked = browse_root
     win_.On.BtnPreview.Clicked = refresh
     win_.On.BtnSave.Clicked = save
     win_.On.BtnExport.Clicked = export
@@ -1903,7 +1934,16 @@ def show_window(g):
     win_.On.VFXExportWin.Close = close
     refresh()
     win_.Show()
-    disp.RunLoop()
+    while True:
+        state["browse"] = False
+        disp.RunLoop()
+        if not state["browse"]:
+            break
+        start = items["projectroot"].Text.strip() or root_hint(state["tasks"])
+        picked = pick_dir(fu, start)
+        if picked:
+            items["projectroot"].Text = picked
+            refresh()
     win_.Hide()
     if not state.get("export"):
         return

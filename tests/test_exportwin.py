@@ -228,6 +228,18 @@ def main():
         check(xw.preset(back, "copy")["path"] == "{projectroot}/X/{shot}/{filename}", "Pfade gespeichert und geladen")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    class FakeFu(object):
+        def __init__(self, answer):
+            self.answer, self.asked = answer, None
+
+        def RequestDir(self, start):
+            self.asked = start
+            return self.answer
+    fu = FakeFu("X:\\Constantin\\JACKPOT\\")
+    check(xw.pick_dir(fu, "X:\\Constantin") == "X:\\Constantin\\JACKPOT" and fu.asked == "X:\\Constantin",
+          "Ordnerdialog: Pfad ohne Trenner am Ende")
+    check(xw.pick_dir(FakeFu(None)) == "", "Ordnerdialog abgebrochen: Feld bleibt")
+    check(xw.pick_dir(FakeFu("X:\\")) == "X:\\", "Laufwerk bleibt X:\\")
     print("\n{} Fehler".format(check.failed))
     return check.failed
 

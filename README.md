@@ -73,7 +73,7 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 * Auswahl: markierte Clips, sonst alle Clips der Timeline. Jedes Preset nimmt davon nur seine Spuren.
 * `{shot}`: aus dem Clipnamen ohne Version und ohne Spur-Endung (`JPT_0016_010_BG` → `JPT_0016_010`).
   Bei Kameranamen (`A001C003…`) aus dem Ordner nach `\SCENES\`, sonst dem nächsten Shot-Ordner im Pfad.
-* `{projectroot}`: alles vor `\SCENES\`, oder oben fest eintragen.
+* `{projectroot}`: alles vor `\SCENES\`, oder oben fest eintragen. Der Ordner-Knopf daneben öffnet einen Explorer-Dialog und trägt den gewählten absoluten Pfad ein.
 * `{track}`: Name der Resolve-Spur (BG, BG_denoise, VFX …).
 
 | Zeile | macht |
