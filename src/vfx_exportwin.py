@@ -1198,35 +1198,38 @@ def allow_overwrite(tasks, stamp=None):
     return backups
 
 
-def ask_overwrite(g, fu, paths):
-    """Rueckfrage nach dem Schliessen des Fensters (nie im Handler). True = ueberschreiben."""
+def ask_yes_no(g, fu, title, text, yes="Yes", no="Cancel", geometry=(300, 200, 760, 380)):
+    """Small question window. Only call it outside an event handler (crash rule). True = yes."""
     ui = fu.UIManager
     disp = g["bmd"].UIDispatcher(ui)
-    text = ("{} Nuke script(s) already exist:\n\n{}\n\nOverwrite? A backup .bak_<date> of each is saved "
-            "next to it first. Skip leaves them unchanged.").format(
-                len(paths), "\n".join(paths))
-    win_ = disp.AddWindow({"ID": "VFXOverwriteWin", "WindowTitle": "Nuke scripts exist",
-                           "Geometry": [300, 200, 760, 380]},
+    win_ = disp.AddWindow({"ID": "VFXAskWin", "WindowTitle": title, "Geometry": list(geometry)},
                           [ui.VGroup([ui.TextEdit({"ID": "Body", "Text": text, "ReadOnly": True}),
                                       ui.HGroup({"Weight": 0}, [ui.HGap(0, 1),
-                                                                ui.Button({"ID": "Yes", "Text": "Overwrite"}),
-                                                                ui.Button({"ID": "No", "Text": "Skip"})])])])
+                                                                ui.Button({"ID": "Yes", "Text": yes}),
+                                                                ui.Button({"ID": "No", "Text": no})])])])
     answer = {"yes": False}
 
-    def yes(ev):
+    def on_yes(ev):
         answer["yes"] = True
         disp.ExitLoop()
 
-    def no(ev):
+    def on_no(ev):
         disp.ExitLoop()
 
-    win_.On.Yes.Clicked = yes
-    win_.On.No.Clicked = no
-    win_.On.VFXOverwriteWin.Close = no
+    win_.On.Yes.Clicked = on_yes
+    win_.On.No.Clicked = on_no
+    win_.On.VFXAskWin.Close = on_no
     win_.Show()
     disp.RunLoop()
     win_.Hide()
     return answer["yes"]
+
+
+def ask_overwrite(g, fu, paths):
+    """Asked after the export window closed (never in a handler). True = overwrite."""
+    text = ("{} Nuke script(s) already exist:\n\n{}\n\nOverwrite? A backup .bak_<date> of each is saved "
+            "next to it first. Skip leaves them unchanged.").format(len(paths), "\n".join(paths))
+    return ask_yes_no(g, fu, "Nuke scripts exist", text, "Overwrite", "Skip")
 
 
 def run_nuke_scripts(session, tasks, settings, report):
@@ -1497,6 +1500,9 @@ def only_one_on(settings, keep=None):
     return keep
 
 
+SAVE_DEFAULT = "__save_default__"
+
+
 def show_window(g):
     resolve = get_resolve(g)
     session = ResolveSession(resolve)
@@ -1599,10 +1605,10 @@ def show_window(g):
         items["Status"].Text = "Saved for project: " + path
 
     def save_default(ev=None):
-        s = read_ui(items, state["settings"])
-        state["settings"] = s
-        path = save_settings(s)
-        items["Status"].Text = "Saved as default: " + path
+        # ask first: the confirmation window opens after ExitLoop, never in the handler
+        state["settings"] = read_ui(items, state["settings"])
+        state["pick"] = SAVE_DEFAULT
+        disp.ExitLoop()
 
     def export(ev=None):
         # Nur planen und Fenster schliessen. Exportiert wird erst nach dem Ende der
@@ -1653,6 +1659,16 @@ def show_window(g):
         field = state["pick"]
         if not field:
             break
+        if field == SAVE_DEFAULT:
+            if ask_yes_no(g, fu, "Save as Default",
+                          "Overwrite the default settings for all new projects with the current settings?\n\n"
+                          "Projects with their own settings (Save for Project) are not affected.",
+                          "Save as Default", "Cancel", (500, 350, 520, 200)):
+                path = save_settings(state["settings"])
+                items["Status"].Text = "Saved as default: " + path
+            else:
+                items["Status"].Text = "Default not changed"
+            continue
         new = pick_for_field(fu, field, items[field].Text.strip(), items["projectroot"].Text.strip(),
                              state["tasks"])
         if new:
