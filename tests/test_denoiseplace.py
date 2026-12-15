@@ -1,0 +1,142 @@
+# -*- coding: utf-8 -*-
+"""Offline-Test fuer VFX Denoise einsetzen. Aufruf: python tests/test_denoiseplace.py"""
+import os
+import shutil
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+import test_versions as tv  # noqa: E402
+import test_exportwin as tw  # noqa: E402
+import vfx_denoiseplace as dp  # noqa: E402
+
+check = tv.check
+
+
+class Timeline(tw.Timeline):
+    """Spuren einfuegen wie Resolve 19.1+ (Option index), Namen setzen, AppendToTimeline."""
+
+    def __init__(self, tracks, names, insert_ok=True):
+        tw.Timeline.__init__(self, tracks)
+        self.names = dict(names)
+        self.insert_ok = insert_ok
+
+    def GetTrackName(self, t, i):
+        return self.names.get(i, "")
+
+    def SetTrackName(self, t, i, name):
+        self.names[i] = name
+        return True
+
+    def AddTrack(self, t, opts=None):
+        n = len(self.tracks)
+        idx = n + 1
+        if isinstance(opts, dict) and self.insert_ok:
+            idx = int(opts.get("index", n + 1))
+        tracks, names = {}, {}
+        for i in range(1, n + 1):
+            j = i if i < idx else i + 1
+            tracks[j] = self.tracks[i]
+            names[j] = self.names.get(i, "")
+            for it in self.tracks[i]:
+                it.track = j
+        tracks[idx], names[idx] = [], ""
+        self.tracks, self.names = tracks, names
+        return True
+
+    def DeleteClips(self, items, ripple=False):
+        for t in self.tracks.values():
+            for it in items:
+                if it in t:
+                    t.remove(it)
+        return True
+
+
+class Pool(tv.FakePool):
+    def __init__(self, tl):
+        tv.FakePool.__init__(self)
+        self.tl = tl
+        self.appended = []
+
+    def AppendToTimeline(self, infos):
+        out = []
+        for info in infos:
+            mpi = info["mediaPoolItem"]
+            # wie Resolve 21 bei Sequenzen: startFrame als echte Frame-Nummer
+            left = info["startFrame"] - mpi.first
+            dur = info["endFrame"] - info["startFrame"] + 1
+            it = tw.Item(mpi.GetName(), mpi, left, dur, info["recordFrame"], info["trackIndex"])
+            self.tl.tracks[info["trackIndex"]].append(it)
+            out.append(it)
+            self.appended.append(info)
+        return out
+
+
+def scenario(tmp, insert_ok, with_denoise=True):
+    root = os.path.join(tmp, "JACKPOT")
+    cam = os.path.join(root, "IN", "VFX_Plates", "JPT_0016_010")
+    tv.touch_seq(cam, "A001C003_250820_R1AB.", ".exr", 986, 1143)
+    dn_dir = os.path.join(root, "SCENES", "JPT_0016_010", "FOOTAGE", "JPT_0016_010_BG_denoise")
+    if with_denoise:
+        tv.touch_seq(dn_dir, "A001C003_250820_R1AB.", ".exr", 993, 1136)  # Schnitt 1001-1128 plus 8 Handles
+    m_cam = tw.seq_mpi(cam, "A001C003_250820_R1AB.", ".exr", 986, 1143)
+    i_bg = tw.Item("JPT_0016_010_BG", m_cam, 15, 128, 86400, 1)
+    i_vfx = tw.Item("JPT_0016_010_v03", m_cam, 15, 128, 86400, 2)
+    tl = Timeline({1: [i_bg], 2: [i_vfx]}, {1: "BG", 2: "VFX"}, insert_ok)
+    pool = Pool(tl)
+    session = dp.ResolveSession(tv.FakeResolve(tv.FakeProject(tl, pool)))
+    settings = tw.xw.merge_settings({"projectroot": root.replace("\\", "/")})
+    return session, settings, tl, pool, i_bg, i_vfx
+
+
+def main():
+    tmp = tempfile.mkdtemp()
+    try:
+        session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, True)
+        rep = dp.Report("t", ("a", "b"))
+        dp.place_denoise(session, settings, rep)
+        print(rep.text())
+        check(tl.names == {1: "BG", 2: "BG_denoise", 3: "VFX"}, "neue Spur BG_denoise direkt ueber BG: {}".format(tl.names))
+        dn = tl.tracks[2]
+        check(len(dn) == 1 and dn[0].start == 86400 and dn[0].dur == 128, "Denoise an gleicher Stelle, gleiche Laenge")
+        check(dn[0].GetMediaPoolItem().first + dn[0].left == 1001, "framegenau: erstes Bild 1001 wie Original")
+        check(dn[0].name == "JPT_0016_010_BG_denoise", "Clipname _BG_denoise")
+        check(i_bg in tl.tracks[1] and i_bg.track == 1 and i_vfx.track == 3, "Original bleibt, VFX rutscht hoch")
+        check(not rep.errors, "keine Fehler")
+
+        rep = dp.Report("t", ("a", "b"))
+        dp.place_denoise(session, settings, rep)
+        check(len(tl.tracks[2]) == 1 and any("schon ein Clip" in s for s in rep.skipped), "zweimal: nichts doppelt")
+
+        # Resolve kann nicht einfuegen: Spur oben
+        shutil.rmtree(tmp)
+        os.makedirs(tmp)
+        session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, False)
+        rep = dp.Report("t", ("a", "b"))
+        dp.place_denoise(session, settings, rep)
+        check(tl.names.get(3) == "BG_denoise" and len(tl.tracks[3]) == 1 and any("ganz oben" in s for s in rep.info),
+              "ohne Einfuegen: Spur oben, Hinweis im Bericht")
+
+        # Denoise fehlt
+        shutil.rmtree(tmp)
+        os.makedirs(tmp)
+        session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, True, with_denoise=False)
+        rep = dp.Report("t", ("a", "b"))
+        dp.place_denoise(session, settings, rep)
+        check(len(tl.tracks) == 2 and any("Ordner fehlt" in s for s in rep.skipped), "ohne Denoise: keine Spur, Hinweis")
+
+        # Denoise zu kurz
+        m = dp.Media(os.path.join(tmp, "x"), "a.", ".exr", frames=list(range(1005, 1100)), pad=4)
+        c = {"media": dp.Media(tmp, "a.", ".exr", frames=list(range(986, 1144)), pad=4), "left": 15, "duration": 128}
+        span, problem = dp.denoise_span(c, m)
+        check(span is None and "1001-1128" in problem, "Denoise deckt Schnitt nicht ab: gemeldet")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("\n{} Fehler".format(check.failed))
+    sys.exit(1 if check.failed else 0)
+
+
+if __name__ == "__main__":
+    main()

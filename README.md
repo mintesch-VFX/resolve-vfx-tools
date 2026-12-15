@@ -14,6 +14,7 @@ Gebaut gegen die Scripting-Doku deiner installierten Version (Resolve 21.1.2).
 | VFX Version Latest (ganze Timeline) | alle Videospuren |
 | VFX Version Status (ganze Timeline) | zeigt nur an, welche Clips veraltet sind, ändert nichts |
 | **VFX Export** | Fenster mit allen Exporten, Pfade mit Tokens änderbar (siehe unten) |
+| **VFX Denoise einsetzen** | legt nach dem Denoise-Export die entrauschten Sequenzen framegenau auf `<Spur>_denoise` über das Original |
 | **VFX Copy Cuts** | Schnitte einer Spur auf ein langes Referenz-File übertragen (wie Copy Cuts in Nuke Studio) |
 | VFX Export Review MOVs | markierte Clips, sonst alle VFX-Clips der Timeline |
 | VFX Export EXR Delivery | markierte Clips, sonst alle VFX-Clips der Timeline |
@@ -158,6 +159,16 @@ Falls die Skripte dort nicht auftauchen: Das VFX Panel hat alle Tools als Button
 - **VFX Wipe an-aus**: schneidet bei den markierten Clips (sonst bei allen VFX-Clips der Timeline) die rechte Haelfte weg (Inspector > Cropping > Crop Right). Links laeuft die VFX-Version, rechts die Plate auf der Spur darunter, beides synchron und auf jeder Seite mit Zoom. Nochmal ausfuehren schaltet zurueck. Anteil ueber `WIPE_FRACTION`.
 - **VFX Clipnamen (ganze Timeline)**: benennt alle Timeline-Clips wie in Nuke Studio, also `JPT_0001_030_v02` statt `JPT_0001_030_v02.[1001-1100].exr`. Media-Pool-Clips und Dateien bleiben unveraendert.
 - Beim Versionieren wird der Clipname automatisch mitgezogen (`RENAME_CLIPS`).
+
+## Denoise einsetzen
+
+Nach dem Export „01 Denoise“: **VFX Denoise einsetzen** (auch im VFX Panel) nimmt die markierten Clips,
+sonst alle Clips auf den Spuren des Denoise-Presets (z.B. BG), sucht die Sequenz im Zielordner des Presets
+und legt sie an dieselbe Stelle mit demselben Bildbereich auf die Spur `BG_denoise`. Gibt es die Spur nicht,
+wird sie direkt über BG eingefügt (wenn Resolve das per Skript kann, sonst ganz oben, steht im Bericht).
+Das Original bleibt unverändert, es gibt keinen Relink. Das Nuke-Skript-Preset nimmt danach beide Spuren
+als Reads. Schon belegte Stellen, fehlende Ordner und zu kurze Denoise-Bereiche stehen im Bericht.
+Die Sequenzen landen im Media Pool unter `VFX Versions/<Shot>`.
 
 ## Copy Cuts
 

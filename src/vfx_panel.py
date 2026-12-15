@@ -19,6 +19,7 @@ from vfx_versions_core import (ResolveSession, find_versions, get_resolve, show_
 from vfx_exportwin import run_window  # BUILD:STRIP
 from vfx_copycuts import run_copycuts  # BUILD:STRIP
 from vfx_color import run_color  # BUILD:STRIP
+from vfx_denoiseplace import run_place_denoise  # BUILD:STRIP
 
 # --------------------------------------------------------------------------------------
 # Einstellungen
@@ -47,6 +48,7 @@ PANEL_GROUPS = [
     ]),
     ("Export", [
         ("export", "VFX Export ...", "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery)"),
+        ("denoise_place", "Denoise einsetzen", "Denoise aus den Shot-Ordnern framegenau auf <Spur>_denoise ueber das Original legen"),
         ("copycuts", "Copy Cuts ...", "Schnitte einer Spur auf ein langes Referenz-File uebertragen"),
     ]),
     ("Farbe", [
@@ -63,7 +65,7 @@ ACTION_SCRIPTS = {
     "up": "VFX Version Up.py", "down": "VFX Version Down.py", "latest": "VFX Version Latest.py",
     "latest_all": "VFX Version Latest (ganze Timeline).py", "status_all": "VFX Version Status (ganze Timeline).py",
     "wipe": "VFX Wipe an-aus.py", "names": "VFX Clipnamen (ganze Timeline).py", "export": "VFX Export.py",
-    "copycuts": "VFX Copy Cuts.py", "color_apply": "VFX Farbe Setup.py", "color_show": "VFX Farbe anzeigen.py",
+    "copycuts": "VFX Copy Cuts.py", "denoise_place": "VFX Denoise einsetzen.py", "color_apply": "VFX Farbe Setup.py", "color_show": "VFX Farbe anzeigen.py",
     "color_save": "VFX Farbe als Standard speichern.py",
 }
 HOST_GLOBALS = ("resolve", "fusion", "fu", "bmd", "app", "comp", "composition", "__builtins__")
@@ -100,6 +102,7 @@ def panel_actions():
         "names": lambda g: run(g, "names", "all"),
         "export": run_window,
         "copycuts": run_copycuts,
+        "denoise_place": run_place_denoise,
         "color_apply": lambda g: run_color(g, "apply"),
         "color_show": lambda g: run_color(g, "show"),
         "color_save": lambda g: run_color(g, "save"),
