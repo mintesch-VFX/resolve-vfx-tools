@@ -22,7 +22,9 @@ from vfx_buildtrack import run_build_track  # BUILD:STRIP
 
 PREP_STEPS = [("copy", "00 Copy plates"), ("denoise", "01 Denoise"), ("nuke", "02 Nuke scripts"),
               ("render", "03 Render Nuke scripts")]
-PREP_DEFAULT = ("copy", "nuke", "render")
+PREP_DEFAULT = ("copy", "denoise", "nuke", "render")
+# what VFX Import places for each step (render -> import the Nuke renders)
+IMPORT_FOR_STEP = {"copy": "copy", "denoise": "denoise", "render": "nuke"}
 COLUMNS = [("#", 34), ("Shot", 130), ("Track", 80), ("Role", 60), ("Clip", 190), ("Format", 55),
            ("Cut", 80), ("Handles", 70), ("Warnings", 520)]
 
@@ -169,6 +171,11 @@ def suggested_name(row):
 # Run: one chain from the existing presets
 # --------------------------------------------------------------------------------------
 
+def import_ids(steps):
+    """VFX Import presets for the checked steps, in import order (nothing checked -> ask)."""
+    return [IMPORT_FOR_STEP[p] for p in ("copy", "denoise", "render") if p in steps]
+
+
 def chain_settings(settings, steps):
     """Settings with the chosen presets on. Render takes the version the Nuke scripts are written with."""
     s = dict(settings)
@@ -217,7 +224,10 @@ def show_prepare(g):
     ui = fu.UIManager
     disp = g["bmd"].UIDispatcher(ui)
 
-    steps_ui = [ui.CheckBox({"ID": "step_" + pid, "Text": label, "Checked": pid in PREP_DEFAULT, "Weight": 0})
+    chosen = settings.get("prepare_steps")
+    if not isinstance(chosen, list):
+        chosen = list(PREP_DEFAULT)
+    steps_ui = [ui.CheckBox({"ID": "step_" + pid, "Text": label, "Checked": pid in chosen, "Weight": 0})
                 for pid, label in PREP_STEPS]
     pick = lambda field: ui.Button({"ID": "Pick_" + field, "Text": "...", "Weight": 0, "MinimumSize": [30, 24],
                                     "MaximumSize": [34, 28]})
@@ -273,7 +283,7 @@ def show_prepare(g):
             ui.Button({"ID": "BtnRun", "Text": "Run", "Weight": 0,
                        "ToolTip": "Runs the checked steps for the shots in the table in the background"}),
             ui.Button({"ID": "BtnImport", "Text": "Import results", "Weight": 0,
-                       "ToolTip": "VFX Import: copies, denoise and Nuke renders into the timeline"}),
+                       "ToolTip": "VFX Import for the checked steps: copies, denoise track and Nuke renders into the timeline"}),
             ui.Button({"ID": "BtnClose", "Text": "Close", "Weight": 0})]),
     ])])
     items = win_.GetItems()
@@ -290,6 +300,7 @@ def show_prepare(g):
         preset(settings, "denoise")["tracks"] = items["tracks_denoise"].Text.strip()
         preset(settings, "denoise")["template"] = items["template_denoise"].Text.strip()
         preset(settings, "nuke")["nkversion"] = items["nkversion"].Text.strip() or "v01"
+        settings["prepare_steps"] = [pid for pid, _l in PREP_STEPS if items["step_" + pid].Checked]
         try:
             settings["start_frame"] = int(items["start_frame"].Text.strip())
         except ValueError:
@@ -406,8 +417,10 @@ def show_prepare(g):
             show_popup(g, "VFX Prepare Shots", report.text())
             return report
         if action == "import":
+            steps = [pid for pid, _l in PREP_STEPS if items["step_" + pid].Checked]
+            ids = import_ids(steps)
             win_.Hide()
-            return run_build_track(g)
+            return run_build_track(g, ids or None)
         win_.Hide()
         return None
 

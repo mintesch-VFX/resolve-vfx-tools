@@ -41,6 +41,7 @@ DEFAULT_SETTINGS = {
     "nuke_exe": "",               # leer = neueste C:\Program Files\Nuke17*\Nuke17*.exe
     "nuke_dir": r"G:\Meine Ablage\StockFootage\nuke_Min",
     "start_frame": 1001,
+    "prepare_steps": ["copy", "denoise", "nuke", "render"],  # Haken in Prepare Shots
     "presets": [
         {"id": "copy", "name": "00 EXR Copy", "on": False, "tracks": "BG",
          "path": "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}/{filename}",
@@ -567,6 +568,28 @@ def plan_render(clips, settings, rp, exists):
     return tasks
 
 
+def denoise_reads(group, settings, on, exists, running=()):
+    """Denoise-Reads, auch wenn die _denoise-Spur (noch) nicht in der Timeline liegt:
+    wenn Denoise in diesem Lauf mitlaeuft oder der Denoise-Ordner schon existiert."""
+    p = preset(settings, "denoise")
+    have = {(c.get("track") or "").lower() for c in group}
+    extra = []
+    for c in group:
+        track = c.get("track") or ""
+        if track.lower().endswith("_denoise") or (track + "_denoise").lower() in have:
+            continue
+        if not track_matches(track, p.get("tracks")) or c.get("media") is None or not c["media"].is_sequence:
+            continue
+        target, missing = fill_tokens(p["path"], context_for(c))
+        if missing:
+            continue
+        if ("denoise" in on and any(c is r for r in running)) or exists(os.path.dirname(target)):
+            extra.append(dict(c, track=track + "_denoise", track_index=c["track_index"] - 0.5,
+                              item=None, items=None))
+            have.add((track + "_denoise").lower())
+    return extra
+
+
 def plan_nuke(clips, settings, on, exists):
     p = on["nuke"]
     tasks = []
@@ -589,6 +612,7 @@ def plan_nuke(clips, settings, on, exists):
         group = [c for c in allclips if c["shot"] == m["shot"] and _overlaps(c, m)]
         if m not in group:
             group.append(m)
+        group += denoise_reads(group, settings, on, exists, clips)
         group.sort(key=lambda c: -c["track_index"])
         reads = []
         for c in group:

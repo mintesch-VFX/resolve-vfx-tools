@@ -90,6 +90,27 @@ def main():
         check(t3[0].problem is None and os.path.isfile(t3[0].target + ".bak_" + "") is False
               and any(f.startswith("JPT_0016_010_comp_v00.nk.bak_") for f in os.listdir(os.path.dirname(t3[0].target))),
               "overwrite: backup made")
+        # Denoise in the same run: the Nuke script reads BG_denoise although the timeline has no denoise track yet
+        s5, t5 = pr.plan_chain(sel, clips, settings, ["copy", "denoise", "nuke"], overwrite=True)
+        nk = next(t for t in t5 if t.extra["pid"] == "nuke")
+        tracks = [r["clip"]["track"] for r in nk.extra["reads"]]
+        check("BG_denoise" in tracks and tracks.index("BG_denoise") == tracks.index("BG") + 1,
+              "denoise read added below BG: " + str(tracks))
+        dn = next(r for r in nk.extra["reads"] if r["clip"]["track"] == "BG_denoise")
+        check("JPT_0016_010_BG_denoise/" in dn["path"], "denoise read points to the denoise folder: " + str(dn["path"]))
+        # without denoise and without a denoise folder: no extra read
+        s6, t6 = pr.plan_chain(sel, clips, settings, ["nuke"], overwrite=True)
+        check("BG_denoise" not in [r["clip"]["track"] for r in t6[0].extra["reads"]], "no denoise read when nothing denoised")
+        # denoise folder exists from an earlier run: read it
+        dfolder = os.path.join(root, "SCENES", "JPT_0016_010", "FOOTAGE", "JPT_0016_010_BG_denoise")
+        tv.touch_seq(dfolder, "A001C003.", ".exr", 986, 1143, ())
+        s7, t7 = pr.plan_chain(sel, clips, settings, ["nuke"], overwrite=True)
+        check("BG_denoise" in [r["clip"]["track"] for r in t7[0].extra["reads"]], "denoise read from existing folder")
+        # steps: denoise on by default, import follows the checked steps
+        check("denoise" in pr.PREP_DEFAULT and xw.DEFAULT_SETTINGS["prepare_steps"][1] == "denoise", "denoise on by default")
+        check(pr.import_ids(["copy", "denoise", "nuke", "render"]) == ["copy", "denoise", "nuke"]
+              and pr.import_ids(["nuke"]) == [], "import ids from steps")
+        check(xw.merge_settings({"prepare_steps": ["copy"]})["prepare_steps"] == ["copy"], "steps remembered")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("\n{} Fehler".format(check.failed))
