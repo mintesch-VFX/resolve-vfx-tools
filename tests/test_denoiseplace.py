@@ -64,9 +64,9 @@ class Pool(tv.FakePool):
         out = []
         for info in infos:
             mpi = info["mediaPoolItem"]
-            # wie Resolve 21 bei Sequenzen: startFrame als echte Frame-Nummer
+            # wie Resolve 21.1.2 bei Sequenzen (live geprueft): startFrame Frame-Nummer, endFrame exklusiv
             left = info["startFrame"] - mpi.first
-            dur = info["endFrame"] - info["startFrame"] + 1
+            dur = info["endFrame"] - info["startFrame"]
             it = tw.Item(mpi.GetName(), mpi, left, dur, info["recordFrame"], info["trackIndex"])
             self.tl.tracks[info["trackIndex"]].append(it)
             out.append(it)

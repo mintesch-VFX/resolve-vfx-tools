@@ -2167,7 +2167,7 @@ def copy_cuts(session, cut_track, ref_track, report):
         return
     target = tl.GetTrackCount("video")
     tl.SetTrackName("video", target, "{}_cuts".format(names[ref_track - 1]))
-    mode = None  # Resolve: startFrame 0-basiert oder echte Frame-Nummer, wird beim ersten Stueck erkannt
+    mode = None  # (Basis, Zuschlag am Ende), wird beim ersten Stueck erkannt
     for cp, rp, rec, off, length, _full in pieces:
         mpi = rp.GetMediaPoolItem()
         first = 0
@@ -2175,11 +2175,12 @@ def copy_cuts(session, cut_track, ref_track, report):
             first = int(mpi.GetClipProperty("Start") or 0)
         except Exception:
             first = 0
-        tries = [mode] if mode is not None else ([0, first] if first else [0])
+        # Resolve 21.1.2: startFrame als Frame-Nummer, endFrame exklusiv (live geprueft 15.12.2026)
+        tries = [mode] if mode is not None else ([(first, 0), (first, -1)] if first else []) + [(0, 0), (0, -1)]
         item = None
-        for base in tries:
+        for base, extra in tries:
             res = pool.AppendToTimeline([{"mediaPoolItem": mpi, "startFrame": base + off,
-                                          "endFrame": base + off + length - 1, "mediaType": 1,
+                                          "endFrame": base + off + length + extra, "mediaType": 1,
                                           "trackIndex": target, "recordFrame": rec}]) or []
             cand = res[0] if res else None
             if cand is None:
@@ -2187,7 +2188,7 @@ def copy_cuts(session, cut_track, ref_track, report):
             ok = int(cand.GetStart()) == rec and int(round(cand.GetLeftOffset() or 0)) == off \
                 and int(round(cand.GetDuration())) == length
             if ok:
-                item, mode = cand, base
+                item, mode = cand, (base, extra)
                 break
             tl.DeleteClips([cand], False)
         name = clean_clip_name(cp.GetName())

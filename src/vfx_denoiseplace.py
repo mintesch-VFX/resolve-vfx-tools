@@ -94,20 +94,22 @@ def ensure_track(tl, src_index, name, report):
     return target
 
 
-def place(session, pool, mpi, track, rec, off, length, dn_first, mode):
-    """Clip anlegen und pruefen. Resolve will startFrame je nach Version 0-basiert oder als Frame-Nummer."""
+def place(session, pool, mpi, track, rec, off, length, first, mode):
+    """Clip anlegen und pruefen. Resolve 21.1.2 will bei Sequenzen startFrame als Frame-Nummer und
+    endFrame exklusiv (live geprueft 15.12.2026). Andere Varianten nur als Rueckfall.
+    mode = (Basis, Zuschlag am Ende), wird nach dem ersten Treffer wiederverwendet."""
     tl = session.timeline
-    tries = [mode] if mode is not None else [0, dn_first]
-    for base in tries:
+    tries = [mode] if mode is not None else [(first, 0), (first, -1), (0, 0), (0, -1)]
+    for base, extra in tries:
         res = pool.AppendToTimeline([{"mediaPoolItem": mpi, "startFrame": base + off,
-                                      "endFrame": base + off + length - 1, "mediaType": 1,
+                                      "endFrame": base + off + length + extra, "mediaType": 1,
                                       "trackIndex": track, "recordFrame": rec}]) or []
         cand = res[0] if res else None
         if cand is None:
             continue
         if (int(cand.GetStart()) == rec and int(round(cand.GetLeftOffset() or 0)) == off
                 and int(round(cand.GetDuration())) == length):
-            return cand, base
+            return cand, (base, extra)
         tl.DeleteClips([cand], False)
     return None, mode
 
