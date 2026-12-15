@@ -855,14 +855,15 @@ DEFAULT_SETTINGS = {
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk",
          "write": "{projectroot}/SCENES/{shot}/OUT/{shot}_{version}/{shot}_{version}_####.exr",
          "nkversion": "v01", "hidden": "BG, BG_denoise", "shotsetup": True},
-        {"id": "review", "name": "03 Review-MOV", "on": False, "tracks": "VFX",
+        {"id": "render", "name": "03 Nuke Script Render", "on": False, "tracks": "",
+         "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk", "nkversion": "v01",
+         "latest": False},
+        {"id": "review", "name": "04 Review MOV", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-review/{clip}.mov",
          "codec": "DNxHD"},
-        {"id": "delivery", "name": "04 EXR Delivery", "on": False, "tracks": "VFX",
+        {"id": "delivery", "name": "05 EXR Delivery", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_delivery/{clip}/{filename}",
          "range": "full", "handles": 0},
-        {"id": "render", "name": "05 Nuke Render", "on": False, "tracks": "",
-         "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk", "nkversion": "v01"},
         {"id": "thumbs", "name": "06 JPG Thumbnails", "on": False, "tracks": "BG",
          "path": "{projectroot}/IN/thumbnails/{shot}.jpg", "size": 480},
     ],
@@ -1191,6 +1192,8 @@ def plan(clips, settings, exists=os.path.exists):
                 if not problem and not prob2 and not exists(tpl):
                     problem = "denoise template missing: " + tpl
                 problem = problem or prob2
+                if c["media"] is not None and not c["media"].is_sequence:
+                    problem = problem or "denoise only works on image sequences, not on " + c["media"].ext
             tasks.append(Task(KIND_LABEL[pid], c, target, problem=problem, pid=pid, **extra))
     if "nuke" in on:
         tasks += plan_nuke(clips, settings, on, exists)
@@ -1267,13 +1270,46 @@ def render_preset_as_nuke(settings, rp):
                 tracks=rp.get("tracks", ""))
 
 
+VERSION_MARK = "\x00VER\x00"
+
+
+def latest_version(template, clip):
+    """Highest existing {version} (v00, v01 ...) for this shot, or None."""
+    pattern, missing = fill_tokens(template, context_for(clip, version_override=VERSION_MARK))
+    if missing or VERSION_MARK not in pattern:
+        return None
+    rx = re.compile("^" + re.escape(pattern.replace("\\", "/")).replace(re.escape(VERSION_MARK), r"(v\d+)") + "$",
+                    re.I)
+    best = None
+    for path in glob.glob(pattern.replace(VERSION_MARK, "v*")):
+        m = rx.match(path.replace("\\", "/"))
+        if m and len(set(g.lower() for g in m.groups())) == 1:
+            num = int(m.group(1)[1:])
+            if best is None or num > best[0]:
+                best = (num, m.group(1))
+    return best[1] if best else None
+
+
 def plan_render(clips, settings, rp, exists):
-    """05 Nuke rendern: vorhandene .nk der gewaehlten Shots im Hintergrund rendern (Write_exr)."""
+    """03 Nuke Script Render: render the existing .nk of the chosen shots in the background (Write_exr).
+    latest: per shot the highest existing version instead of the fixed one."""
     tasks = []
-    for t in plan_nuke(clips, settings, {"nuke": render_preset_as_nuke(settings, rp)}, exists):
+    pn = render_preset_as_nuke(settings, rp)
+    for t in plan_nuke(clips, settings, {"nuke": pn}, exists):
+        target, write, ver = t.target, t.extra.get("write"), t.extra.get("version")
         problem = None if t.extra.get("exists") else (t.problem or "Nuke script missing: " + t.target)
-        tasks.append(Task(KIND_LABEL["render"], t.clip, t.target, problem=problem, pid="render",
-                          write=t.extra.get("write"), version=t.extra.get("version")))
+        if rp.get("latest"):
+            found = latest_version(pn["path"], t.clip)
+            if found:
+                ver = found
+                target, p1 = _target(pn["path"], t.clip, ver)
+                write, p2 = _target(pn.get("write", ""), t.clip, ver)
+                problem = p1 or p2
+            else:
+                problem = t.problem if t.problem and "already exists" not in t.problem else \
+                    "no Nuke script found for " + t.clip["shot"]
+        tasks.append(Task(KIND_LABEL["render"], t.clip, target, problem=problem, pid="render",
+                          write=write, version=ver))
     return tasks
 
 
@@ -1989,7 +2025,9 @@ def _ui_row_preset(ui, p):
                       "Weight": 0}),
             ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
                          "MaximumSize": [50, 24],
-                         "ToolTip": "Then bring them in with VFX Import > 05 Nuke Render"}),
+                         "ToolTip": "Then bring them in with VFX Import > 03 Nuke Script Render"}),
+            ui.CheckBox({"ID": "latest_render", "Text": "Latest", "Checked": bool(p.get("latest")), "Weight": 0,
+                         "ToolTip": "Per shot the highest existing script version instead of the version on the left"}),
             ui.HGap(0, 1)]))
     return rows
 
@@ -2021,6 +2059,7 @@ def read_ui(items, settings):
             p["shotsetup"] = bool(items["shotsetup_nuke"].Checked)
         if pid == "render":
             p["nkversion"] = items["nkversion_render"].Text.strip() or "v01"
+            p["latest"] = bool(items["latest_render"].Checked)
     return s
 
 

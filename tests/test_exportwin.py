@@ -191,6 +191,17 @@ def main():
         xw.preset(rs, "render")["nkversion"] = "v09"
         rt9 = xw.plan(clips, dict(rs, _all_clips=all_clips))
         check(rt9[0].problem and "missing" in rt9[0].problem, "Skript v09 fehlt: gemeldet, nichts gerendert")
+        # Latest: highest existing script version per shot
+        nkdir = os.path.dirname(nk2.target)
+        for v in ("v00", "v03", "v02"):
+            open(os.path.join(nkdir, "JPT_0016_010_comp_{}.nk".format(v)), "w").close()
+        xw.preset(rs, "render")["latest"] = True
+        rl = xw.plan(clips, dict(rs, _all_clips=all_clips))
+        check(rl[0].problem is None and rl[0].target.endswith("JPT_0016_010_comp_v03.nk")
+              and rl[0].extra["write"].endswith("JPT_0016_010_v03/JPT_0016_010_v03_####.exr"),
+              "latest: v03 script and v03 write: " + str((rl[0].target, rl[0].problem)))
+        check([t["name"] for t in xw.DEFAULT_SETTINGS["presets"]][2:5] == ["02 Nuke Script", "03 Nuke Script Render",
+                                                                            "04 Review MOV"], "order 02, 03, 04")
         old = xw.merge_settings({"presets": [{"id": "nuke", "nkversion": "v00", "render": True}]})
         check(xw.preset(old, "render")["nkversion"] == "v00" and "render" not in xw.preset(old, "nuke"),
               "alte Einstellungen: Version fuer 05 aus 02 uebernommen")

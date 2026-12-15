@@ -107,14 +107,19 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 | 00 EXR Copy | copies the frames of the cut plus all source handles (at most 48 per side) with original names, robocopy in the background |
 | 01 Denoise | renders in the background in Nuke with your **Neat template**: a .nk with exactly one Read, your Neat setup and one Write. The script fills in path, frames and target, the .nk is saved next to the result |
 | 02 Nuke Script | writes `{shot}_comp_{version}.nk` like Nuke Studio (Reads per track, HiddenOUT for the listed tracks, AddTimeCode1, Write_exr). Then your ShotSetup (F3) incl. DasGrain Analyze runs in the background. Reads point to the copy or denoise if they run along or already exist. Existing .nk are only overwritten after asking, with a backup `.bak_<date>` first |
-| 03 Review MOV | render jobs in the render queue, DNxHD 220x or H.264, 1920x1080 |
-| 04 EXR Delivery | copies the whole sequence (or the cut) |
-| 05 Nuke Render | renders the existing scripts of the shots in the background (Write_exr) |
+| 03 Nuke Script Render | renders the existing scripts of the shots in the background (Write_exr), fixed version or Latest |
+| 04 Review MOV | render jobs in the render queue, DNxHD 220x or H.264, 1920x1080 |
+| 05 EXR Delivery | copies the whole sequence (or the cut) |
 | 06 JPG Thumbnails | first frame of the cut, longest edge 480 |
 
-**05 Nuke Render** is its own step: renders the existing scripts of the selected shots (path and `{version}`
-in row 05, e.g. v00) in the background via `Write_exr`. A missing script is listed under Skipped.
-VFX Import > 05 Nuke Render then places the renders per shot frame accurate on track VFX (version from row 05).
+**03 Nuke Script Render** is its own step: renders the existing scripts of the selected shots in the background
+via `Write_exr`, either the `{version}` in row 03 (e.g. v00) or, with **Latest**, the highest existing script version per shot.
+A missing script is listed under Skipped. VFX Import > 03 Nuke Script Render then places the renders per shot
+frame accurate on track VFX (same version choice).
+
+**Formats:** EXR Copy works for all image sequences (EXR, DPX, TIF, PNG, JPG …) with the cut plus source handles.
+Movie files (MOV, MP4, MXF) are copied whole, a container cannot be trimmed without transcoding. Denoise only works on
+image sequences. VFX Import only brings in image sequences. Only clips on the tracks in the row's Tracks field are exported.
 
 Only one export is active at a time: one checkbox clears the others. For a Nuke script that points to the copy or denoise,
 export 00 EXR Copy or 01 Denoise first, then 02 Nuke Script. The Reads find the results on disk
@@ -124,7 +129,7 @@ when the copy window is finished, Analyze needs all frames.
 ## VFX Import (export structure)
 
 Like "Build Track from Export Structure" in Nuke Studio. After the export: **VFX > Import** (also in the VFX Panel)
-asks in a small dialog which exports to bring in: 00 EXR Copy, 01 Denoise, 05 Nuke Render, 04 EXR Delivery,
+asks in a small dialog which exports to bring in: 00 EXR Copy, 01 Denoise, 03 Nuke Script Render, 05 EXR Delivery,
 several in one step (default: Copy and Denoise). Per preset it takes the selected clips, otherwise all
 clips on the tracks of the preset, and looks for the sequence in the target folder of the preset.
 **EXR Copy replaces** the clips directly on their track (same material, split pieces stay split, name stays).

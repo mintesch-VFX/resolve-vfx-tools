@@ -14,11 +14,11 @@ Ergebnisse aus den Shot-Ordnern framegenau ueber die Originale in die Timeline l
 import os
 
 from vfx_versions_core import ResolveSession, Report, Media, show_popup, get_resolve, scan_dir  # BUILD:STRIP
-from vfx_exportwin import load_project_settings, preset, collect_clips, track_matches, _target, plan_nuke, render_preset_as_nuke  # BUILD:STRIP
+from vfx_exportwin import load_project_settings, preset, collect_clips, track_matches, _target, plan_nuke, plan_render  # BUILD:STRIP
 
 # Preset -> Spur-Endung. Nur Presets, die Bildsequenzen in Shot-Ordner schreiben.
 BUILD_PRESETS = [("copy", "", "00 EXR Copy"), ("denoise", "_denoise", "01 Denoise"),
-                 ("nuke", "", "05 Nuke Render"), ("delivery", "_delivery", "04 EXR Delivery")]
+                 ("nuke", "", "03 Nuke Script Render"), ("delivery", "_delivery", "05 EXR Delivery")]
 RENDER_TRACK = "VFX"   # Spur fuer die Nuke-Renders (z.B. v00 zum Pruefen)
 BUILD_SUFFIXES = tuple(s for _p, s, _l in BUILD_PRESETS if s) + ("_copy",)
 BUILD_DEFAULT = ("copy", "denoise")
@@ -128,12 +128,12 @@ def place(session, pool, mpi, track, rec, off, length, first, mode):
 
 def build_render(session, settings, report):
     """Renders der Nuke-Skripte (Write aus dem Preset 02) pro Shot auf die Spur VFX legen."""
-    # Version und Spuren wie zuletzt gerendert (05 Nuke rendern), Write-Vorlage aus 02
-    p = render_preset_as_nuke(settings, preset(settings, "render"))
+    # Version (or Latest) and tracks as in 03 Nuke Script Render, Write template from 02
+    rp = preset(settings, "render")
     clips, all_clips, scope = collect_clips(session, settings)
-    tasks = plan_nuke(clips, dict(settings, _all_clips=all_clips), {"nuke": p}, lambda path: False)
-    ver = p.get("nkversion") or "v01"
-    report.info.append("05 Nuke Render {}: {}, track {}".format(ver, scope, RENDER_TRACK))
+    tasks = plan_render(clips, dict(settings, _all_clips=all_clips), rp, os.path.exists)
+    report.info.append("03 Nuke Script Render {}: {}, track {}".format(
+        "latest" if rp.get("latest") else rp.get("nkversion") or "v01", scope, RENDER_TRACK))
     if not tasks:
         report.info.append("  no shots found")
         return
@@ -143,9 +143,9 @@ def build_render(session, settings, report):
     mode = None
     for t in sorted(tasks, key=lambda t: t.clip["start"]):
         m = t.clip
-        label = "{}_{}".format(m["shot"], ver)
+        label = "{}_{}".format(m["shot"], t.extra.get("version") or "")
         write = t.extra.get("write") or ""
-        if not write or t.problem and "already exists" not in t.problem:
+        if not write or t.problem and "Nuke script missing" not in t.problem:
             report.errors.append("{}: {}".format(label, t.problem or "no Write path"))
             continue
         dn, problem = export_media(write.replace("####", "0000"), None)
