@@ -240,6 +240,32 @@ def main():
           "Ordnerdialog: Pfad ohne Trenner am Ende")
     check(xw.pick_dir(FakeFu(None)) == "", "Ordnerdialog abgebrochen: Feld bleibt")
     check(xw.pick_dir(FakeFu("X:\\")) == "X:\\", "Laufwerk bleibt X:\\")
+    import datetime as _dt
+    day = _dt.datetime(2026, 12, 15)
+    clip = {"root": "X:/Constantin/JACKPOT", "shot": "JPT_0016_010", "track": "BG"}
+    check(xw.tokenize_dir("X:\\Constantin\\JACKPOT\\SCENES\\JPT_0016_010\\FOOTAGE\\JPT_0016_010_BG", clip, today=day)
+          == "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}", "Ordner zurueck in Tokens")
+    check(xw.tokenize_dir("X:/Constantin/JACKPOT/OUT/15-12-2026_VFX-review", clip, today=day)
+          == "{projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-review", "Datum wird Token")
+    check(xw.tokenize_dir("D:/woanders/BGX", clip, today=day) == "D:/woanders/BGX", "fremder Ordner bleibt absolut")
+    check(xw.template_with_dir("{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}/{filename}", "D:/neu")
+          == "D:/neu/{filename}", "Dateiteil der Vorlage bleibt")
+
+    class PickFu(FakeFu):
+        def RequestFile(self, start):
+            self.asked = start
+            return self.answer
+    fu = PickFu("X:\\Constantin\\JACKPOT\\SCENES\\JPT_0016_010\\PLATES")
+    new = xw.pick_for_field(fu, "path_copy", "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}/{filename}",
+                            "X:/Constantin/JACKPOT", [xw.Task("copy", clip, "")])
+    check(new == "{projectroot}/SCENES/{shot}/PLATES/{filename}", "Pfadfeld: Ordner gewaehlt, Tokens bleiben ({})".format(new))
+    fu = PickFu("X:\\Constantin\\JACKPOT\\NK\\neat_v6.nk")
+    new = xw.pick_for_field(fu, "template_denoise", "{projectroot}/NK/denoise_vorlage.nk", "X:/Constantin/JACKPOT", [])
+    check(new == "{projectroot}/NK/neat_v6.nk", "Neat-Vorlage: Datei mit {projectroot}")
+    fu = PickFu("C:\\Program Files\\Nuke17.0v1\\Nuke17.0.exe")
+    check(xw.pick_for_field(fu, "nuke_exe", "", "", []) == "C:\\Program Files\\Nuke17.0v1\\Nuke17.0.exe", "Nuke.exe absolut")
+    check(set(xw.PICKERS) >= {"projectroot", "nuke_exe", "nuke_dir", "template_denoise", "write_nuke", "path_review"},
+          "alle Pfadfelder haben einen Knopf")
     print("\n{} Fehler".format(check.failed))
     return check.failed
 

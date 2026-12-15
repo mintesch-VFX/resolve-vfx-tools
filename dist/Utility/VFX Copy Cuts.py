@@ -1736,7 +1736,8 @@ def _ui_row_preset(ui, p):
            ui.LineEdit({"ID": "tracks_" + pid, "Text": p.get("tracks", ""), "Weight": 0,
                         "MinimumSize": [110, 24], "MaximumSize": [140, 24],
                         "PlaceholderText": "alle"}),
-           ui.LineEdit({"ID": "path_" + pid, "Text": p["path"], "Weight": 1})]
+           ui.LineEdit({"ID": "path_" + pid, "Text": p["path"], "Weight": 1}),
+           _pick_button(ui, "path_" + pid)]
     if "range" in p:
         row += [ui.ComboBox({"ID": "range_" + pid, "Weight": 0, "MinimumSize": [100, 24]}),
                 ui.Label({"Text": "Handles", "Weight": 0}),
@@ -1752,11 +1753,13 @@ def _ui_row_preset(ui, p):
     if pid == "denoise":
         rows.append(ui.HGroup({"Weight": 0}, [
             ui.HGap(160, 0), ui.Label({"Text": "Neat-Vorlage (.nk mit einem Read und einem Write)", "Weight": 0}),
-            ui.LineEdit({"ID": "template_denoise", "Text": p.get("template", ""), "Weight": 1})]))
+            ui.LineEdit({"ID": "template_denoise", "Text": p.get("template", ""), "Weight": 1}),
+            _pick_button(ui, "template_denoise")]))
     if pid == "nuke":
         rows.append(ui.HGroup({"Weight": 0}, [
             ui.HGap(160, 0), ui.Label({"Text": "Write", "Weight": 0}),
             ui.LineEdit({"ID": "write_nuke", "Text": p.get("write", ""), "Weight": 1}),
+            _pick_button(ui, "write_nuke"),
             ui.Label({"Text": "{version}", "Weight": 0}),
             ui.LineEdit({"ID": "nkversion_nuke", "Text": p.get("nkversion", "v01"), "Weight": 0,
                          "MaximumSize": [50, 24]}),
@@ -1796,6 +1799,29 @@ def read_ui(items, settings):
     return s
 
 
+# Auswahl-Knoepfe hinter den Pfadfeldern: Feld-ID -> Art
+#   dir      Ordner, absoluter Pfad
+#   file     Datei, absoluter Pfad
+#   file_tpl Datei, Projektwurzel wird wieder zu {projectroot}
+#   dir_tpl  Ordner fuer eine Token-Vorlage: Dateiteil der Vorlage bleibt, bekannte Werte werden zu Tokens
+PICKERS = {"projectroot": "dir", "nuke_exe": "file", "nuke_dir": "dir",
+           "template_denoise": "file_tpl", "write_nuke": "dir_tpl"}
+PICKERS.update(dict(("path_" + pid, "dir_tpl") for pid in PRESET_IDS))
+
+
+def _pick_button(ui, field):
+    tip = "Datei auswaehlen" if PICKERS[field].startswith("file") else "Ordner auswaehlen"
+    return ui.Button({"ID": "Pick_" + field, "Text": u"\U0001F4C1", "Weight": 0, "MinimumSize": [30, 24],
+                      "MaximumSize": [34, 28], "ToolTip": tip})
+
+
+def first_clip(tasks):
+    for t in tasks or []:
+        if t.clip:
+            return t.clip
+    return None
+
+
 def root_hint(tasks):
     """Startordner fuer den Dialog: automatisch erkannte Projektwurzel des ersten Clips."""
     for t in tasks or []:
@@ -1805,18 +1831,103 @@ def root_hint(tasks):
     return ""
 
 
+def _strip_sep(path):
+    path = str(path or "")
+    while len(path) > 3 and path[-1] in "\\/":
+        path = path[:-1]
+    return path
+
+
 def pick_dir(fu, start=""):
-    """Ordnerdialog von Fusion. Liefert den Pfad ohne abschliessenden Trenner, oder ''."""
+    """Ordnerdialog von Resolve/Fusion. Liefert den Pfad ohne abschliessenden Trenner, oder ''."""
     try:
         path = fu.RequestDir(start or "")
     except Exception:
         return ""
-    if not path:
+    return _strip_sep(path) if path else ""
+
+
+def pick_file(fu, start=""):
+    try:
+        path = fu.RequestFile(start or "")
+    except Exception:
         return ""
-    path = str(path)
-    while len(path) > 3 and path[-1] in "\\/":
-        path = path[:-1]
+    if isinstance(path, dict):  # manche Versionen liefern eine Tabelle
+        path = next(iter(path.values()), "")
+    return str(path) if path else ""
+
+
+def existing_parent(path):
+    path = (path or "").replace("/", os.sep)
+    while path and not os.path.isdir(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            return ""
+        path = parent
     return path
+
+
+def _sub_value(text, value, token):
+    if not value or len(str(value)) < 2:
+        return text
+    rx = re.compile(r"(?<![A-Za-z0-9])" + re.escape(str(value)) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    return rx.sub(lambda m: token, text)
+
+
+def tokenize_dir(path, clip=None, root="", today=None):
+    """Gewaehlten Ordner zurueck in Tokens: Projektwurzel, Shot, Spur, Datum."""
+    path = path.replace("\\", "/")
+    clip = clip or {}
+    root = (root or clip.get("root") or "").replace("\\", "/").rstrip("/")
+    if root and (path.lower() == root.lower() or path.lower().startswith(root.lower() + "/")):
+        rest = path[len(root):]
+    else:
+        return path
+    today = today or datetime.datetime.now()
+    rest = rest.replace(today.strftime("%d-%m-%Y"), "{DD}-{MM}-{YYYY}")
+    rest = rest.replace(today.strftime("%Y-%m-%d"), "{YYYY}-{MM}-{DD}")
+    rest = _sub_value(rest, clip.get("shot"), "{shot}")
+    rest = _sub_value(rest, clip.get("track"), "{track}")
+    return "{projectroot}" + rest
+
+
+def template_with_dir(template, folder):
+    """Ordnerteil einer Vorlage ersetzen, Dateiteil (z.B. {filename}) behalten."""
+    tail = (template or "").replace("\\", "/").rsplit("/", 1)[-1]
+    return folder.rstrip("/") + "/" + tail if tail else folder
+
+
+def start_for_template(template, clip, root=""):
+    """Wo der Dialog fuer eine Vorlage startet: Vorlage mit den Werten des ersten Clips, naechster vorhandener Ordner."""
+    if not clip:
+        return existing_parent(root)
+    ctx = context_for(clip)
+    if root:
+        ctx["projectroot"] = root
+    filled, _missing = fill_tokens(template, ctx)
+    return existing_parent(filled)
+
+
+def pick_for_field(fu, field, text, settings_root, tasks):
+    """Dialog fuer ein Feld oeffnen und den neuen Feldinhalt liefern ('' = abgebrochen)."""
+    kind = PICKERS[field]
+    clip = first_clip(tasks)
+    root = settings_root or root_hint(tasks)
+    if kind == "dir":
+        start = existing_parent(text) or (root if field == "projectroot" else "")
+        return pick_dir(fu, start)
+    if kind == "file":
+        return pick_file(fu, existing_parent(os.path.dirname(text)) if text else "")
+    if kind == "file_tpl":
+        picked = pick_file(fu, start_for_template(os.path.dirname(text), clip, root))
+        if not picked:
+            return ""
+        folder, name = picked.replace("\\", "/").rsplit("/", 1)
+        return tokenize_dir(folder, None, root).rstrip("/") + "/" + name
+    picked = pick_dir(fu, start_for_template(text.replace("\\", "/").rsplit("/", 1)[0], clip, root))
+    if not picked:
+        return ""
+    return template_with_dir(text, tokenize_dir(picked, clip, root))
 
 
 def show_window(g):
@@ -1835,16 +1946,17 @@ def show_window(g):
         ui.Label({"Text": "{projectroot}", "Weight": 0}),
         ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
                      "PlaceholderText": "automatisch: alles vor \\SCENES\\"}),
-        ui.Button({"ID": "BtnRoot", "Text": u"\U0001F4C1", "Weight": 0, "MinimumSize": [30, 24],
-                   "MaximumSize": [34, 28], "ToolTip": "Projektordner im Explorer auswaehlen"}),
+        _pick_button(ui, "projectroot"),
         ui.Label({"Text": "Startframe", "Weight": 0}),
         ui.SpinBox({"ID": "start_frame", "Minimum": 0,
                     "Maximum": 100000, "Weight": 0, "MinimumSize": [80, 24]}),
         ui.Label({"Text": "Nuke", "Weight": 0}),
         ui.LineEdit({"ID": "nuke_exe", "Text": settings.get("nuke_exe", ""), "Weight": 1,
                      "PlaceholderText": find_nuke({})}),
+        _pick_button(ui, "nuke_exe"),
         ui.Label({"Text": "nuke_Min", "Weight": 0}),
-        ui.LineEdit({"ID": "nuke_dir", "Text": settings.get("nuke_dir", ""), "Weight": 1})])
+        ui.LineEdit({"ID": "nuke_dir", "Text": settings.get("nuke_dir", ""), "Weight": 1}),
+        _pick_button(ui, "nuke_dir")])
     tokens = ui.Label({"Weight": 0, "WordWrap": True, "Text":
                        "Tokens: {projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {version} "
                        "{DD} {MM} {YYYY} {YY} {hh} {mm}.  Spuren: Namen der Resolve-Spuren mit Komma, leer = alle."})
@@ -1921,12 +2033,15 @@ def show_window(g):
     def close(ev=None):
         disp.ExitLoop()
 
-    def browse_root(ev=None):
-        # Ordnerdialog erst nach ExitLoop oeffnen, nie im Handler (Absturzregel)
-        state["browse"] = True
-        disp.ExitLoop()
+    def make_pick(field):
+        def handler(ev=None):
+            # Dialog erst nach ExitLoop oeffnen, nie im Handler (Absturzregel)
+            state["pick"] = field
+            disp.ExitLoop()
+        return handler
 
-    win_.On.BtnRoot.Clicked = browse_root
+    for field in PICKERS:
+        getattr(win_.On, "Pick_" + field).Clicked = make_pick(field)
     win_.On.BtnPreview.Clicked = refresh
     win_.On.BtnSave.Clicked = save
     win_.On.BtnExport.Clicked = export
@@ -1935,14 +2050,15 @@ def show_window(g):
     refresh()
     win_.Show()
     while True:
-        state["browse"] = False
+        state["pick"] = None
         disp.RunLoop()
-        if not state["browse"]:
+        field = state["pick"]
+        if not field:
             break
-        start = items["projectroot"].Text.strip() or root_hint(state["tasks"])
-        picked = pick_dir(fu, start)
-        if picked:
-            items["projectroot"].Text = picked
+        new = pick_for_field(fu, field, items[field].Text.strip(), items["projectroot"].Text.strip(),
+                             state["tasks"])
+        if new:
+            items[field].Text = new
             refresh()
     win_.Hide()
     if not state.get("export"):

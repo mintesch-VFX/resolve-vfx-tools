@@ -68,12 +68,19 @@ leer = alle) und das **Zielpfad-Feld mit Tokens**, das Du vor jedem Export ände
 „Vorschau“ zeigt jeden Clip mit Shot, Spur und Zielpfad. „Einstellungen speichern“ merkt sich alles in
 `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_export_presets.json`.
 
+Hinter jedem Pfadfeld sitzt ein Ordner-Knopf mit dem Auswahldialog von Resolve:
+* {projectroot}, nuke_Min, Nuke: absoluter Pfad.
+* Neat-Vorlage: gewählte .nk, liegt sie im Projekt, wird der Anfang wieder zu `{projectroot}`.
+* Zielpfade mit Tokens: Du wählst den Ordner, der Dateiteil (`{filename}`, `{clip}.mov` …) bleibt.
+  Projektwurzel, Shot, Spur und das heutige Datum des ersten Clips werden wieder zu Tokens,
+  damit die Vorlage für alle Shots gilt. Der Dialog startet im passenden Ordner des ersten Clips.
+
 Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {version} {DD} {MM} {YYYY} {YY} {hh} {mm}`
 
 * Auswahl: markierte Clips, sonst alle Clips der Timeline. Jedes Preset nimmt davon nur seine Spuren.
 * `{shot}`: aus dem Clipnamen ohne Version und ohne Spur-Endung (`JPT_0016_010_BG` → `JPT_0016_010`).
   Bei Kameranamen (`A001C003…`) aus dem Ordner nach `\SCENES\`, sonst dem nächsten Shot-Ordner im Pfad.
-* `{projectroot}`: alles vor `\SCENES\`, oder oben fest eintragen. Der Ordner-Knopf daneben öffnet einen Explorer-Dialog und trägt den gewählten absoluten Pfad ein.
+* `{projectroot}`: alles vor `\SCENES\`, oder oben fest eintragen.
 * `{track}`: Name der Resolve-Spur (BG, BG_denoise, VFX …).
 
 | Zeile | macht |
