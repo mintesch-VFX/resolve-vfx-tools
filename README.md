@@ -7,6 +7,7 @@ Gebaut gegen die Scripting-Doku deiner installierten Version (Resolve 21.1.2).
 
 | Skript | Wirkt auf |
 |---|---|
+| **VFX Panel** | schwebendes Fenster am rechten Rand mit Buttons für alle Tools (siehe unten) |
 | VFX Version Up | markierte Clips, sonst Clip unter dem Playhead |
 | VFX Version Down | markierte Clips, sonst Clip unter dem Playhead |
 | VFX Version Latest | markierte Clips, sonst Clip unter dem Playhead |
@@ -18,6 +19,23 @@ Gebaut gegen die Scripting-Doku deiner installierten Version (Resolve 21.1.2).
 | VFX Export EXR Delivery | markierte Clips, sonst alle VFX-Clips der Timeline |
 
 Mehrere Clips auf einmal: Clips in der Timeline markieren (z.B. ganze Spur), dann Up, Down oder Latest.
+
+## VFX Panel
+
+Workspace > Scripts > **VFX Panel** öffnet ein schmales Fenster am rechten Bildschirmrand, das offen bleibt,
+während Du arbeitest. Buttons für Version Up/Down/Latest, Latest und Status der ganzen Timeline, Wipe,
+Clipnamen, VFX Export, Copy Cuts und die drei Farb-Skripte.
+
+* Oben steht live der Clip unter dem Playhead: Name, Spur, aktive Version, vorhandene Versionen und
+  in Orange, wenn es eine neuere gibt (Haken „Live“, sonst Knopf „Info“).
+* Das Panel bleibt über Resolve (`STAY_ON_TOP`), merkt sich seine Position beim Schließen
+  (`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_panel.json`) und
+  setzt sich wieder an den rechten Rand, wenn die gemerkte Position nicht mehr auf dem Bildschirm liegt.
+* Andocken an das Resolve-Layout geht nicht, Resolve erlaubt das für Skriptfenster nicht.
+* Ein Button führt nichts im Event-Handler aus: Er merkt sich die Aktion, beendet die Event-Schleife,
+  die Aktion läuft, dann startet die Schleife neu. Während eine Aktion läuft, sind die Buttons gesperrt.
+  So laufen Render-API und weitere Fenster nie aus einem Handler heraus (Absturz vom 04.12.).
+* Einstellungen oben in `src/vfx_panel.py`: Breite, Höhe, Live-Intervall, Reihenfolge der Buttons.
 
 ## Ordnerstruktur
 
@@ -118,13 +136,12 @@ Sie erscheinen dann auf allen Pages unter Workspace > Scripts.
 
 Die Scripting-API hat keine Funktion für Tastenkürzel auf Skripte. Versuch es unter
 DaVinci Resolve > Keyboard Customization: oben rechts nach "VFX Version" suchen.
-Falls die Skripte dort nicht auftauchen, sag Bescheid, dann bauen wir eine andere Lösung
-(z.B. ein kleines schwebendes Panel mit Buttons).
+Falls die Skripte dort nicht auftauchen: Das VFX Panel hat alle Tools als Buttons.
 
 ## Entwicklung
 
 * Logik nur in `src/vfx_versions_core.py` ändern, dann `python build.py` (erzeugt `dist/Utility/*.py`).
-* Offline-Tests mit echter Ordnerstruktur und nachgebauter Resolve-API: `python tests/test_versions.py` und `python tests/test_export.py`
+* Offline-Tests mit echter Ordnerstruktur und nachgebauter Resolve-API: `python tests/test_versions.py`, `python tests/test_export.py`, `python tests/test_panel.py`
 
 ## Wipe und Clipnamen
 

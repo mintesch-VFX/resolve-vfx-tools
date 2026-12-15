@@ -1,0 +1,378 @@
+# -*- coding: utf-8 -*-
+"""
+VFX Panel: schmales, schwebendes Fenster mit Buttons fuer alle VFX-Tools.
+
+Startet ueber Workspace > Scripts > VFX Panel, setzt sich an den rechten Bildschirmrand
+und bleibt offen, bis es geschlossen wird. Oben zeigt es live, welche Version der Clip
+unter dem Playhead hat und ob es eine neuere gibt.
+
+Wichtig (aus den Abstuerzen vom 04.12.2026): Ein Button-Handler fuehrt nichts selbst aus.
+Er merkt sich nur die Aktion und beendet die Event-Schleife. Ausgefuehrt wird danach
+ausserhalb des Handlers, dann startet die Schleife neu. So laufen Render-API und
+weitere Fenster (Export, Copy Cuts, Popups) nie aus einem Event-Handler heraus.
+"""
+import json
+import os
+import time
+
+from vfx_versions_core import (ResolveSession, find_versions, get_resolve, show_popup, run)  # BUILD:STRIP
+from vfx_exportwin import run_window  # BUILD:STRIP
+from vfx_copycuts import run_copycuts  # BUILD:STRIP
+from vfx_color import run_color  # BUILD:STRIP
+
+# --------------------------------------------------------------------------------------
+# Einstellungen
+# --------------------------------------------------------------------------------------
+
+PANEL_WIDTH = 240
+PANEL_HEIGHT = 720          # wird auf die Bildschirmhoehe begrenzt
+PANEL_MARGIN = 8            # Abstand zum rechten Rand
+STAY_ON_TOP = True          # Panel bleibt ueber dem Resolve-Fenster
+LIVE_INFO = True            # Info zum Clip unter dem Playhead automatisch aktualisieren
+LIVE_INTERVAL_MS = 1500     # wie oft
+VERSION_CACHE_SEC = 10      # so lange wird ein Versionsordner nicht neu eingelesen (Netzlaufwerk schonen)
+
+# (ID, Beschriftung, Tooltip) pro Gruppe. Die Aktion steht in panel_actions().
+PANEL_GROUPS = [
+    ("Versionen", [
+        ("up", "Version Up", "Markierte Clips, sonst Clip unter dem Playhead eine Version hoch"),
+        ("down", "Version Down", "Markierte Clips, sonst Clip unter dem Playhead eine Version runter"),
+        ("latest", "Version Latest", "Markierte Clips, sonst Clip unter dem Playhead auf die neueste Version"),
+        ("latest_all", "Latest ganze Timeline", "Alle Videospuren auf die neueste Version"),
+        ("status_all", "Status ganze Timeline", "Zeigt, welche Clips veraltet sind, aendert nichts"),
+    ]),
+    ("Ansicht", [
+        ("wipe", "Wipe an / aus", "Rechte Haelfte der VFX-Clips weg, darunter die Plate"),
+        ("names", "Clipnamen ganze Timeline", "Timeline-Clips wie in Nuke Studio benennen"),
+    ]),
+    ("Export", [
+        ("export", "VFX Export ...", "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery)"),
+        ("copycuts", "Copy Cuts ...", "Schnitte einer Spur auf ein langes Referenz-File uebertragen"),
+    ]),
+    ("Farbe", [
+        ("color_apply", "Farbe Setup", "ACES 2.0, Output Rec.709 SDR im aktuellen Projekt"),
+        ("color_show", "Farbe anzeigen", "Aktuelle Farbeinstellungen zeigen, aendert nichts"),
+        ("color_save", "Farbe als Standard", "Farbeinstellungen dieses Projekts als Standard speichern"),
+    ]),
+]
+
+
+def panel_actions():
+    return {
+        "up": lambda g: run(g, "up", "auto"),
+        "down": lambda g: run(g, "down", "auto"),
+        "latest": lambda g: run(g, "latest", "auto"),
+        "latest_all": lambda g: run(g, "latest", "all"),
+        "status_all": lambda g: run(g, "status", "all"),
+        "wipe": lambda g: run(g, "wipe"),
+        "names": lambda g: run(g, "names", "all"),
+        "export": run_window,
+        "copycuts": run_copycuts,
+        "color_apply": lambda g: run_color(g, "apply"),
+        "color_show": lambda g: run_color(g, "show"),
+        "color_save": lambda g: run_color(g, "save"),
+    }
+
+
+# --------------------------------------------------------------------------------------
+# Position: rechter Bildschirmrand, letzte Position wird gemerkt
+# --------------------------------------------------------------------------------------
+
+def panel_settings_file():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "Blackmagic Design", "DaVinci Resolve", "Support", "VFX Tools", "vfx_panel.json")
+
+
+def load_panel_settings():
+    try:
+        with open(panel_settings_file(), "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def save_panel_settings(data):
+    try:
+        path = panel_settings_file()
+        if not os.path.isdir(os.path.dirname(path)):
+            os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+    except Exception:
+        pass
+
+
+def work_area():
+    """Arbeitsbereich des Hauptbildschirms ohne Taskleiste: (links, oben, rechts, unten)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        rect = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            return rect.left, rect.top, rect.right, rect.bottom
+    except Exception:
+        pass
+    return 0, 0, 1920, 1040
+
+
+def default_geometry(area=None):
+    left, top, right, bottom = area or work_area()
+    height = min(PANEL_HEIGHT, max(300, bottom - top - 60))
+    x = right - PANEL_WIDTH - PANEL_MARGIN - 16   # 16: Fensterrahmen
+    y = top + 40                                  # Platz fuer die Titelleiste
+    return [x, y, PANEL_WIDTH, height]
+
+
+def _geometry_list(value):
+    """UIManager liefert Geometry je nach Version als Liste oder als Dict {1: x, 2: y, ...}."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        try:
+            value = [value[k] for k in sorted(value)]
+        except Exception:
+            return None
+    try:
+        out = [int(v) for v in list(value)[:4]]
+    except Exception:
+        return None
+    return out if len(out) == 4 and out[2] > 50 and out[3] > 50 else None
+
+
+def start_geometry(saved, area=None):
+    """Gespeicherte Position nur nehmen, wenn sie noch auf dem Bildschirm liegt."""
+    geo = _geometry_list(saved)
+    left, top, right, bottom = area or work_area()
+    if geo and left - 50 <= geo[0] <= right - 100 and top - 50 <= geo[1] <= bottom - 100:
+        return geo
+    return default_geometry((left, top, right, bottom))
+
+
+# --------------------------------------------------------------------------------------
+# Live-Info zum Clip unter dem Playhead
+# --------------------------------------------------------------------------------------
+
+class VersionCache(object):
+    def __init__(self, seconds=VERSION_CACHE_SEC, clock=time.time):
+        self.seconds, self.clock, self.data = seconds, clock, {}
+
+    def versions(self, media):
+        key = media.key()
+        hit = self.data.get(key)
+        now = self.clock()
+        if hit and now - hit[0] < self.seconds:
+            return hit[1]
+        vers = find_versions(media)
+        self.data[key] = (now, vers)
+        return vers
+
+
+def clip_info(session, item, cache=None):
+    """Zeilen fuer die Info-Anzeige und ein Zustand: 'none', 'plain', 'latest', 'old'."""
+    if item is None:
+        return ["Kein Clip unter dem Playhead"], "none"
+    try:
+        name = item.GetName()
+    except Exception:
+        name = "?"
+    lines = [name]
+    try:
+        ttype, idx = item.GetTrackTypeAndIndex()[:2]
+        tname = ""
+        try:
+            tname = session.timeline.GetTrackName(ttype, idx) or ""
+        except Exception:
+            pass
+        lines.append("Spur V{}{}".format(idx, "  " + tname if tname else ""))
+    except Exception:
+        pass
+    media = session.media_of(item)
+    if media is None:
+        lines.append("keine Datei")
+        return lines, "plain"
+    versions = (cache.versions(media) if cache else find_versions(media)) or []
+    if not versions:
+        lines.append("keine Versionen gefunden")
+        return lines, "plain"
+    cur = next((v.number for v in versions if v.media.key() == media.key()), None)
+    latest = versions[-1].number
+    takes = 0
+    try:
+        takes = int(item.GetTakesCount() or 0)
+    except Exception:
+        pass
+    lines.append("Version v{:02d} von {}".format(cur, ", ".join("v{:02d}".format(v.number) for v in versions[-6:]))
+                 if cur is not None else "Version unbekannt")
+    if takes:
+        lines.append("{} Takes im Clip".format(takes))
+    if cur is not None and cur < latest:
+        lines.append("Neuere Version: v{:02d}".format(latest))
+        return lines, "old"
+    lines.append("Neueste Version")
+    return lines, "latest"
+
+
+def info_html(lines, state):
+    color = {"old": "#ff9a3c", "latest": "#7fd37f"}.get(state)
+    out = []
+    for i, line in enumerate(lines):
+        line = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        if i == 0:
+            line = "<b>{}</b>".format(line)
+        if color and i == len(lines) - 1:
+            line = '<span style="color:{}"><b>{}</b></span>'.format(color, line)
+        out.append(line)
+    return "<br>".join(out)
+
+
+# --------------------------------------------------------------------------------------
+# Fenster
+# --------------------------------------------------------------------------------------
+
+def show_panel(g):
+    resolve = get_resolve(g)
+    fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
+    ui = fu.UIManager
+    disp = g["bmd"].UIDispatcher(ui)
+    settings = load_panel_settings()
+    actions = panel_actions()
+    cache = VersionCache()
+
+    content = [
+        ui.Label({"ID": "Info", "Text": "", "WordWrap": True, "Weight": 0, "MinimumSize": [100, 92],
+                  "Alignment": {"AlignTop": True, "AlignLeft": True}}),
+        ui.HGroup({"Weight": 0}, [
+            ui.CheckBox({"ID": "Live", "Text": "Live", "Checked": bool(settings.get("live", LIVE_INFO)), "Weight": 1}),
+            ui.Button({"ID": "Refresh", "Text": "Info", "Weight": 0, "ToolTip": "Info jetzt aktualisieren"}),
+        ]),
+    ]
+    button_ids = []
+    for title, buttons in PANEL_GROUPS:
+        content.append(ui.Label({"Text": "<b>{}</b>".format(title), "Weight": 0}))
+        for bid, text, tip in buttons:
+            content.append(ui.Button({"ID": "Btn_" + bid, "Text": text, "ToolTip": tip, "Weight": 0,
+                                      "MinimumSize": [100, 26]}))
+            button_ids.append(bid)
+    content += [
+        ui.VGap(0, 1),
+        ui.Label({"ID": "Status", "Text": "", "WordWrap": True, "Weight": 0}),
+        ui.Button({"ID": "BtnClose", "Text": "Panel schliessen", "Weight": 0}),
+    ]
+    geo = start_geometry(settings.get("geometry"))
+    props = {"ID": "VFXPanel", "WindowTitle": "VFX", "Geometry": geo}
+    if STAY_ON_TOP:
+        props["WindowFlags"] = {"Window": True, "WindowStaysOnTopHint": True}
+    win = disp.AddWindow(props, [ui.VGroup({"Spacing": 4}, content)])
+    items = win.GetItems()
+    state = {"action": None, "closed": False, "busy": False}
+
+    def update_info(ev=None):
+        if state["busy"]:
+            return
+        try:
+            session = ResolveSession(get_resolve(g))
+            item = session.timeline.GetCurrentVideoItem()
+            lines, kind = clip_info(session, item, cache)
+            text = info_html(lines, kind)
+        except Exception as exc:
+            text = "<i>{}</i>".format(str(exc).replace("<", "&lt;"))
+        if items["Info"].Text != text:
+            items["Info"].Text = text
+
+    def make_handler(bid):
+        def handler(ev):
+            # Nur merken, ausgefuehrt wird nach RunLoop (siehe Kopf der Datei)
+            if state["busy"]:
+                return
+            state["action"] = bid
+            disp.ExitLoop()
+        return handler
+
+    def close(ev=None):
+        state["closed"] = True
+        disp.ExitLoop()
+
+    for bid in button_ids:
+        getattr(win.On, "Btn_" + bid).Clicked = make_handler(bid)
+    win.On.Refresh.Clicked = update_info
+    win.On.BtnClose.Clicked = close
+    win.On.VFXPanel.Close = close
+
+    timer = None
+    try:
+        timer = ui.Timer({"ID": "VFXPanelTimer", "Interval": LIVE_INTERVAL_MS, "SingleShot": False})
+
+        def tick(ev):
+            if items["Live"].Checked:
+                update_info()
+        disp.On.VFXPanelTimer.Timeout = tick
+    except Exception:
+        timer = None
+
+    def set_enabled(on):
+        for bid in button_ids:
+            try:
+                items["Btn_" + bid].Enabled = on
+            except Exception:
+                pass
+
+    def remember():
+        try:
+            geo_now = _geometry_list(win.Geometry)
+        except Exception:
+            geo_now = None
+        data = load_panel_settings()
+        if geo_now:
+            data["geometry"] = geo_now
+        try:
+            data["live"] = bool(items["Live"].Checked)
+        except Exception:
+            pass
+        save_panel_settings(data)
+
+    update_info()
+    win.Show()
+    try:
+        while True:
+            state["action"] = None
+            _timer(timer, "Start")
+            disp.RunLoop()
+            _timer(timer, "Stop")
+            if state["closed"] or not state["action"]:
+                break
+            bid = state["action"]
+            label = next(t for _g, bs in PANEL_GROUPS for b, t, _tip in bs if b == bid)
+            state["busy"] = True
+            set_enabled(False)
+            items["Status"].Text = label + " ..."
+            try:
+                actions[bid](g)
+                items["Status"].Text = "{}: fertig ({})".format(label, time.strftime("%H:%M"))
+            except Exception as exc:
+                import traceback
+                items["Status"].Text = "{}: Fehler".format(label)
+                show_popup(g, "VFX Panel", "{}: {}\n\n{}".format(label, exc, traceback.format_exc()))
+            state["busy"] = False
+            set_enabled(True)
+            cache.data.clear()
+            update_info()
+    finally:
+        remember()
+        win.Hide()
+
+
+def _timer(timer, method):
+    if timer is None:
+        return
+    try:
+        getattr(timer, method)()
+    except Exception:
+        pass
+
+
+def run_panel(g):
+    try:
+        show_panel(g)
+    except Exception as exc:
+        import traceback
+        show_popup(g, "VFX Panel", "Fehler: {}\n\n{}".format(exc, traceback.format_exc()))

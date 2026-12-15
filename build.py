@@ -8,6 +8,9 @@ OUT = os.path.join(HERE, "dist", "Utility")
 
 # Dateiname: (Module, Aufruf, Beschreibung)
 SCRIPTS = {
+    "VFX Panel.py": (["vfx_versions_core", "vfx_exportwin", "vfx_copycuts", "vfx_color", "vfx_panel"],
+                     "run_panel(globals())",
+                     "schwebendes Panel mit Buttons fuer alle VFX-Tools, Live-Info zum Clip unter dem Playhead"),
     "VFX Version Up.py": (["vfx_versions_core"], "run(globals(), 'up', 'auto')",
                           "markierte Clips, sonst Clip unter dem Playhead"),
     "VFX Version Down.py": (["vfx_versions_core"], "run(globals(), 'down', 'auto')",
