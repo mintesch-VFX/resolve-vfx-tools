@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # VFX Panel
-# Wirkt auf: schwebendes Panel mit Buttons fuer alle VFX-Tools, Live-Info zum Clip unter dem Playhead
-# Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
+# Acts on: floating panel with buttons for all VFX tools, live info for the clip under the playhead
+# Generated from src/, edit there and run build.py.
 """
 VFX Versions fuer DaVinci Resolve Studio (getestet gegen API-Doku 21.1.2)
 
@@ -338,13 +338,13 @@ def compute_extents(old_media, new_media, left_offset, duration):
     problem = None
     if new_media.is_sequence:
         if start < 0 or end > new_media.length - 1:
-            problem = "neue Version deckt den Schnitt nicht ab (braucht {}-{}, hat {}-{})".format(
+            problem = "new version does not cover the cut (needs {}-{}, has {}-{})".format(
                 new_media.first + start, new_media.first + end, new_media.first, new_media.last)
         else:
             gaps = [f for f in new_media.missing
                     if new_media.first + start <= f <= new_media.first + end]
             if gaps:
-                problem = "{} fehlende Frames im Schnittbereich (z.B. {})".format(len(gaps), gaps[0])
+                problem = "{} missing frames in the cut range (e.g. {})".format(len(gaps), gaps[0])
     return start, end, problem
 
 
@@ -353,7 +353,7 @@ def compute_extents(old_media, new_media, left_offset, duration):
 # --------------------------------------------------------------------------------------
 
 class Report(object):
-    def __init__(self, title, headings=("Geaendert", "Uebersprungen")):
+    def __init__(self, title, headings=("Changed", "Skipped")):
         self.title = title
         self.headings = headings
         self.info = []
@@ -370,10 +370,10 @@ class Report(object):
             lines.append("{} ({}):".format(self.headings[1], len(self.skipped)))
             lines += ["  " + s for s in self.skipped]
         if self.errors:
-            lines.append("Fehler ({}):".format(len(self.errors)))
+            lines.append("Errors ({}):".format(len(self.errors)))
             lines += ["  " + s for s in self.errors]
         if not (self.done or self.skipped or self.errors):
-            lines.append("Keine VFX-Clips gefunden. Clip unter dem Playhead oder Clips markieren.")
+            lines.append("No VFX clips found. Put the playhead on a clip or select clips.")
         return "\n".join(lines)
 
 
@@ -382,10 +382,10 @@ class ResolveSession(object):
         self.resolve = resolve
         self.project = resolve.GetProjectManager().GetCurrentProject()
         if not self.project:
-            raise RuntimeError("Kein Projekt offen.")
+            raise RuntimeError("No project open.")
         self.timeline = self.project.GetCurrentTimeline()
         if not self.timeline:
-            raise RuntimeError("Keine Timeline offen.")
+            raise RuntimeError("No timeline open.")
         self.pool = self.project.GetMediaPool()
         self._index = None
 
@@ -445,7 +445,7 @@ class ResolveSession(object):
             if previous:
                 self.pool.SetCurrentFolder(previous)
         if not items:
-            raise RuntimeError("Import fehlgeschlagen: " + media.pattern())
+            raise RuntimeError("Import failed: " + media.pattern())
         self._index[media.key()] = items[0]
         return items[0]
 
@@ -510,7 +510,7 @@ class ResolveSession(object):
     def version_item(self, item, action, report):
         name = item.GetName()
         if self._is_locked(item):
-            report.skipped.append("{}: Spur gesperrt".format(name))
+            report.skipped.append("{}: track locked".format(name))
             return
         mpi = self.current_mpi(item)
         if mpi is None:
@@ -531,8 +531,8 @@ class ResolveSession(object):
         target = pick_target(versions, cur_num, action)
         label = "{} v{:02d}".format(name, cur_num or 0)
         if target is None or target.number == cur_num:
-            what = {"up": "keine hoehere Version", "down": "keine niedrigere Version"}.get(
-                action, "schon aktuell")
+            what = {"up": "no higher version", "down": "no lower version"}.get(
+                action, "already latest")
             report.skipped.append("{}: {}".format(label, what))
             return
 
@@ -553,7 +553,7 @@ class ResolveSession(object):
         if note:
             msg += " ({})".format(note)
         if problem:
-            msg += " [Achtung: {}]".format(problem)
+            msg += " [Warning: {}]".format(problem)
         (report.done if ok else report.errors).append(msg)
 
     def _find_take(self, item, mpi):
@@ -575,13 +575,13 @@ class ResolveSession(object):
         idx = self._find_take(item, new_mpi)
         if idx:
             ok = item.SelectTakeByIndex(idx)
-            return bool(ok), "Take {} gewaehlt".format(idx) if ok else "Take-Wechsel fehlgeschlagen"
+            return bool(ok), "take {} selected".format(idx) if ok else "switching take failed"
         attempts = []
         if first_frame:
             attempts.append((first_frame + start, first_frame + end))
         attempts.append((start, end))
         fallback = None
-        last_error = "AddTake fehlgeschlagen"
+        last_error = "AddTake failed"
         for a_start, a_end in attempts:
             ok, idx, got = self._add_and_select(item, new_mpi, a_start, a_end)
             if not ok:
@@ -594,16 +594,16 @@ class ResolveSession(object):
                 continue
             item.DeleteTakeByIndex(idx)
         if fallback is not None:
-            return True, "Achtung Timing: Offset {} statt {}".format(fallback[1], expected_left)
+            return True, "Warning timing: offset {} instead of {}".format(fallback[1], expected_left)
         return False, last_error
 
     @staticmethod
     def _add_and_select(item, new_mpi, start, end):
         if not item.AddTake(new_mpi, start, end):
-            return False, "AddTake fehlgeschlagen", None
+            return False, "AddTake failed", None
         idx = item.GetTakesCount()
         if not item.SelectTakeByIndex(idx):
-            return False, "neuer Take {} nicht waehlbar".format(idx), None
+            return False, "new take {} cannot be selected".format(idx), None
         try:
             got = int(round(item.GetLeftOffset()))
         except Exception:
@@ -622,7 +622,7 @@ class ResolveSession(object):
         self._index = None
         note = "Replace Clip"
         if usage > 1:
-            note += ", wirkt auf {} Verwendungen".format(usage)
+            note += ", affects {} uses".format(usage)
         return bool(ok), note
 
     @staticmethod
@@ -645,13 +645,13 @@ class ResolveSession(object):
         except Exception:
             selected = []
         if selected:
-            return selected, "markierte Clips"
+            return selected, "selected clips"
         out = []
         for item in self.items_for_scope("all"):
             media = self.media_of(item)
             if media is not None and find_versions(media):
                 out.append(item)
-        return out, "alle VFX-Clips der Timeline"
+        return out, "all VFX clips in the timeline"
 
     def name_item(self, item, report):
         media = self.media_of(item)
@@ -660,16 +660,16 @@ class ResolveSession(object):
         new = display_name(media)
         old = item.GetName()
         if old == new:
-            report.skipped.append("{}: schon richtig".format(new))
+            report.skipped.append("{}: already correct".format(new))
         elif self._rename(item, new):
             report.done.append("{} -> {}".format(old, new))
         else:
-            report.errors.append("{}: Umbenennen fehlgeschlagen".format(old))
+            report.errors.append("{}: rename failed".format(old))
 
     def wipe(self, report):
         items, scope = self.vfx_items()
         if not items:
-            report.info.append("Keine VFX-Clips gefunden. Clips markieren oder VFX-Versionen in die Timeline legen.")
+            report.info.append("No VFX clips found. Select clips or put VFX versions in the timeline.")
             return
         width = int(self.timeline.GetSetting("timelineResolutionWidth") or 1920)
         crop = wipe_width(width)
@@ -682,10 +682,10 @@ class ResolveSession(object):
 
         turn_on = not any(cropped(i) for i in items)
         value = crop if turn_on else 0.0
-        report.headings = ("Wipe an" if turn_on else "Wipe aus", "Uebersprungen")
+        report.headings = ("Wipe on" if turn_on else "Wipe off", "Skipped")
         for item in items:
             if self._is_locked(item):
-                report.skipped.append("{}: Spur gesperrt".format(item.GetName()))
+                report.skipped.append("{}: track locked".format(item.GetName()))
                 continue
             ok = False
             try:
@@ -695,7 +695,7 @@ class ResolveSession(object):
             if not ok and hasattr(item, "SetProperties"):
                 ok = item.SetProperties({"CropRight": value})
             (report.done if ok else report.errors).append(item.GetName())
-        report.info.append("Auswahl: {}\n".format(scope))
+        report.info.append("Scope: {}\n".format(scope))
 
     def status_item(self, item, report):
         mpi = self.current_mpi(item)
@@ -710,9 +710,9 @@ class ResolveSession(object):
         cur = next((v.number for v in versions if v.media.key() == current.key()), None)
         latest = versions[-1].number
         if cur is not None and cur < latest:
-            report.done.append("{}: v{:02d} aktiv, neueste v{:02d}".format(item.GetName(), cur, latest))
+            report.done.append("{}: v{:02d} active, latest v{:02d}".format(item.GetName(), cur, latest))
         else:
-            report.skipped.append("{}: aktuell (v{:02d})".format(item.GetName(), cur or latest))
+            report.skipped.append("{}: up to date (v{:02d})".format(item.GetName(), cur or latest))
 
 
 # --------------------------------------------------------------------------------------
@@ -763,13 +763,13 @@ def show_popup(g, title, text):
         pass
 
 
-TITLES = {"up": "VFX Version hoch", "down": "VFX Version runter", "latest": "VFX neueste Version",
-          "status": "VFX Versionsstatus", "names": "VFX Clipnamen", "wipe": "VFX Wipe"}
+TITLES = {"up": "VFX Version Up", "down": "VFX Version Down", "latest": "VFX Version Latest",
+          "status": "VFX Version Status", "names": "VFX Clip Names", "wipe": "VFX Wipe"}
 
 
 def run(g, action, scope="auto"):
     title = TITLES.get(action, "VFX Versions")
-    report = Report(title, ("Veraltet", "Aktuell") if action == "status" else ("Geaendert", "Uebersprungen"))
+    report = Report(title, ("Outdated", "Up to date") if action == "status" else ("Changed", "Skipped"))
     try:
         session = ResolveSession(get_resolve(g))
         items = [] if action == "wipe" else session.items_for_scope(scope)
@@ -788,12 +788,12 @@ def run(g, action, scope="auto"):
     except Exception as exc:
         report.errors.append(str(exc))
     quiet = (action not in ("status", "names") and not report.errors and report.done and not SHOW_SUCCESS_POPUP
-             and not any("Achtung" in d for d in report.done))
+             and not any("Warning" in d for d in report.done))
     if quiet:
         print("[{}]\n{}".format(title, report.text()))
     else:
         if action == "status" and not report.errors:
-            head = "" if report.done else "Alle VFX-Clips sind aktuell.\n\n"
+            head = "" if report.done else "All VFX clips are up to date.\n\n"
             show_popup(g, title, head + report.text())
         else:
             show_popup(g, title, report.text())
@@ -851,7 +851,7 @@ DEFAULT_SETTINGS = {
          "path": "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}_denoise/{filename}",
          "range": "auto", "handles": 0,
          "template": "{projectroot}/NK/denoise_vorlage.nk"},
-        {"id": "nuke", "name": "02 Nuke-Skript", "on": False, "tracks": "",
+        {"id": "nuke", "name": "02 Nuke Script", "on": False, "tracks": "",
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk",
          "write": "{projectroot}/SCENES/{shot}/OUT/{shot}_{version}/{shot}_{version}_####.exr",
          "nkversion": "v01", "hidden": "BG, BG_denoise", "shotsetup": True},
@@ -861,7 +861,7 @@ DEFAULT_SETTINGS = {
         {"id": "delivery", "name": "04 EXR Delivery", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_delivery/{clip}/{filename}",
          "range": "full", "handles": 0},
-        {"id": "render", "name": "05 Nuke rendern", "on": False, "tracks": "",
+        {"id": "render", "name": "05 Nuke Render", "on": False, "tracks": "",
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk", "nkversion": "v01"},
         {"id": "thumbs", "name": "06 JPG Thumbnails", "on": False, "tracks": "BG",
          "path": "{projectroot}/IN/thumbnails/{shot}.jpg", "size": 480},
@@ -869,7 +869,7 @@ DEFAULT_SETTINGS = {
 }
 
 PRESET_IDS = [p["id"] for p in DEFAULT_SETTINGS["presets"]]
-RANGES = [("auto", "Schnitt + Handles der Quelle"), ("cut", "Schnitt"), ("full", "ganze Datei")]
+RANGES = [("auto", "Cut + source handles"), ("cut", "Cut only"), ("full", "Whole file")]
 # "auto": alles, was die Quelle vor und nach dem Schnitt hat, hoechstens so viele Frames je Seite
 # (Schutz bei langen Kamera-Originalen). Das Feld Handles gilt dann nicht.
 AUTO_HANDLES_MAX = 48
@@ -927,7 +927,7 @@ def merge_settings(saved):
     by_id = {p.get("id"): p for p in saved.get("presets", []) if isinstance(p, dict)}
     for p in out["presets"]:
         for k, v in by_id.get(p["id"], {}).items():
-            if k in p:
+            if k in p and k != "name":  # Namen kommen immer aus dem Code (seit 15.12. Englisch)
                 p[k] = v
     # Version 2 (15.12.2026): Copy und Denoise nehmen automatisch die Handles der Quelle
     if int(saved.get("version", 1) or 1) < 2:
@@ -1156,16 +1156,16 @@ class Task(object):
                 self.problem or self.target]
 
 
-KIND_LABEL = {"copy": "EXR Copy", "denoise": "Denoise", "nuke": "Nuke-Skript", "review": "Review-MOV",
+KIND_LABEL = {"copy": "EXR Copy", "denoise": "Denoise", "nuke": "Nuke Script", "review": "Review MOV",
               "delivery": "EXR Delivery", "thumbs": "Thumbnail",
-              "render": "Nuke-Render"}
+              "render": "Nuke Render"}
 
 
 def _target(template, clip, version=None):
     path, missing = fill_tokens(template, context_for(clip, version_override=version))
     problem = None
     if missing:
-        problem = "Token ohne Wert: " + ", ".join("{" + m + "}" for m in missing)
+        problem = "token without value: " + ", ".join("{" + m + "}" for m in missing)
     return path, problem
 
 
@@ -1182,14 +1182,14 @@ def plan(clips, settings, exists=os.path.exists):
                 continue
             target, problem = _target(p["path"], c)
             if c["media"] is None:
-                problem = problem or "keine Datei auf der Platte gefunden"
+                problem = problem or "no file found on disk"
             rng = source_range(c, p.get("range", "cut"), 0) if c["media"] else None
             extra = {"range": rng}
             if pid == "denoise":
                 tpl, prob2 = _target(p.get("template", ""), c)
                 extra["template"] = tpl
                 if not problem and not prob2 and not exists(tpl):
-                    problem = "Denoise-Vorlage fehlt: " + tpl
+                    problem = "denoise template missing: " + tpl
                 problem = problem or prob2
             tasks.append(Task(KIND_LABEL[pid], c, target, problem=problem, pid=pid, **extra))
     if "nuke" in on:
@@ -1208,7 +1208,7 @@ def plan(clips, settings, exists=os.path.exists):
             if target in seen:
                 if pid == "thumbs":
                     continue
-                problem = problem or "gleicher Dateiname wie ein anderer Clip, wuerde ihn ueberschreiben"
+                problem = problem or "same file name as another clip, would overwrite it"
             seen.add(target)
             tasks.append(Task(KIND_LABEL[pid], c, target, problem=problem, pid=pid))
     return tasks
@@ -1271,7 +1271,7 @@ def plan_render(clips, settings, rp, exists):
     """05 Nuke rendern: vorhandene .nk der gewaehlten Shots im Hintergrund rendern (Write_exr)."""
     tasks = []
     for t in plan_nuke(clips, settings, {"nuke": render_preset_as_nuke(settings, rp)}, exists):
-        problem = None if t.extra.get("exists") else (t.problem or "Nuke-Skript fehlt: " + t.target)
+        problem = None if t.extra.get("exists") else (t.problem or "Nuke script missing: " + t.target)
         tasks.append(Task(KIND_LABEL["render"], t.clip, t.target, problem=problem, pid="render",
                           write=t.extra.get("write"), version=t.extra.get("version")))
     return tasks
@@ -1294,7 +1294,7 @@ def plan_nuke(clips, settings, on, exists):
         problem = problem or prob2
         exists_already = False
         if not problem and exists(target):
-            problem = "existiert schon, wird nicht ueberschrieben: " + target
+            problem = "already exists, not overwritten: " + target
             exists_already = True
         group = [c for c in allclips if c["shot"] == m["shot"] and _overlaps(c, m)]
         if m not in group:
@@ -1478,7 +1478,7 @@ for _mod in cfg.get("main_modules", []):
     try:
         setattr(__main__, _mod, __import__(_mod))
     except Exception as exc:
-        print("Modul %s nicht geladen: %s" % (_mod, exc))
+        print("module %s not loaded: %s" % (_mod, exc))
 
 _toNode = nuke.toNode
 
@@ -1516,7 +1516,7 @@ def denoise(job):
     reads = [n for n in nuke.allNodes("Read")]
     writes = [n for n in nuke.allNodes("Write")]
     if len(reads) != 1 or len(writes) != 1:
-        raise RuntimeError("Vorlage braucht genau einen Read und einen Write (gefunden: %d/%d)"
+        raise RuntimeError("template needs exactly one Read and one Write (found: %d/%d)"
                            % (len(reads), len(writes)))
     r, w = reads[0], writes[0]
     a, b = job["first"], job["last"]
@@ -1543,12 +1543,12 @@ def shotsetup(job):
     import ShotSetup
     ShotSetup.cleanup_and_move()
     if nuke.toNode("DasGrain1") is None:
-        raise RuntimeError("ShotSetup hat SETUP_FRW_04.nk nicht eingefuegt, Skript bleibt unveraendert")
+        raise RuntimeError("ShotSetup did not insert SETUP_FRW_04.nk, script left unchanged")
     # scriptSave() speichert im Terminalmodus nicht zuverlaessig, deshalb ausdruecklich unter dem Pfad
     nuke.scriptSaveAs(job["nk"], overwrite=1)
     with open(job["nk"], "r", encoding="utf-8", errors="replace") as fh:
         if "DasGrain1" not in fh.read():
-            raise RuntimeError("Gespeichertes Skript enthaelt kein DasGrain1")
+            raise RuntimeError("saved script contains no DasGrain1")
 
 
 def render(job):
@@ -1556,7 +1556,7 @@ def render(job):
     nuke.scriptOpen(job["nk"])
     w = nuke.toNode(job.get("write") or "Write_exr")
     if w is None:
-        raise RuntimeError("Kein Write-Node %s im Skript" % job.get("write"))
+        raise RuntimeError("no Write node %s in the script" % job.get("write"))
     a = int(nuke.root()["first_frame"].value())
     b = int(nuke.root()["last_frame"].value())
     try:
@@ -1566,7 +1566,7 @@ def render(job):
     d = os.path.dirname(w["file"].evaluate(a) or "")
     if d and not os.path.isdir(d):
         os.makedirs(d)
-    print("    rendere %s %d-%d" % (w["file"].value(), a, b))
+    print("    rendering %s %d-%d" % (w["file"].value(), a, b))
     nuke.execute(w, a, b)
 
 
@@ -1577,13 +1577,13 @@ for job in cfg["jobs"]:
     print("=== %s: %s" % (job["type"], job.get("label", "")))
     try:
         RUNNERS[job["type"]](job)
-        print("    fertig")
+        print("    done")
     except Exception:
         fails += 1
         traceback.print_exc()
-        print("    FEHLER bei %s" % job.get("label", ""))
+        print("    ERROR in %s" % job.get("label", ""))
 print("")
-print("Nuke-Jobs fertig, Fehler: %d" % fails)
+print("Nuke jobs finished, errors: %d" % fails)
 '''
 
 
@@ -1666,9 +1666,9 @@ def write_batch(tasks, settings, workdir):
             json.dump(cfg, fh, indent=2, ensure_ascii=False)
         with open(runner, "w", encoding="utf-8") as fh:
             fh.write(NUKE_RUNNER)
-        lines += ["echo.", "echo Nuke im Hintergrund: {} Jobs".format(len(jobs)),
+        lines += ["echo.", "echo Nuke in the background: {} jobs".format(len(jobs)),
                   '"{}" -t -i "{}" "{}"'.format(find_nuke(settings), runner, job_file)]
-    lines += ["echo.", "echo Fertig.", "pause"]
+    lines += ["echo.", "echo Done.", "pause"]
     if len(lines) <= 8 and not jobs:
         return None, jobs
     bat = os.path.join(workdir, "vfx_export.bat")
@@ -1768,8 +1768,8 @@ def collect_clips(session, settings, selected_only=None):
     all_clips = merge_pieces(raw)
     if selected:
         chosen = merge_pieces([by_uid.get(uid(i)) or info(i) for i in selected])
-        return chosen, all_clips, "markierte Clips ({})".format(len(chosen))
-    return all_clips, all_clips, "ganze Timeline ({} Clips)".format(len(all_clips))
+        return chosen, all_clips, "selected clips ({})".format(len(chosen))
+    return all_clips, all_clips, "whole timeline ({} clips)".format(len(all_clips))
 
 
 def _pick_codec(project, choice):
@@ -1778,7 +1778,7 @@ def _pick_codec(project, choice):
         for desc, name in codecs.items():
             if match.lower() in (desc + " " + name).lower():
                 return name
-    raise RuntimeError("Codec {} nicht gefunden".format(choice))
+    raise RuntimeError("codec {} not found".format(choice))
 
 
 def run_review(session, tasks, settings, report):
@@ -1807,8 +1807,8 @@ def run_review(session, tasks, settings, report):
             "TargetDir": folder, "CustomName": name, "ExportVideo": True, "ExportAudio": False,
             "FormatWidth": 1920, "FormatHeight": 1080})
         job = project.AddRenderJob() if ok else None
-        (report.done if job else report.errors).append("Review-MOV {} -> {}".format(
-            name, folder if job else "Job nicht angelegt"))
+        (report.done if job else report.errors).append("Review MOV {} -> {}".format(
+            name, folder if job else "job not created"))
 
 
 def run_thumbs(tasks, settings, report):
@@ -1829,7 +1829,7 @@ def run_thumbs(tasks, settings, report):
         if res.get("success"):
             report.done.append("Thumbnail {}".format(target))
         else:
-            report.errors.append("Thumbnail {}: {}".format(t.clip["clip"], res.get("error") or "fehlgeschlagen"))
+            report.errors.append("Thumbnail {}: {}".format(t.clip["clip"], res.get("error") or "failed"))
 
 
 def existing_nuke_tasks(tasks):
@@ -1854,15 +1854,15 @@ def ask_overwrite(g, fu, paths):
     """Rueckfrage nach dem Schliessen des Fensters (nie im Handler). True = ueberschreiben."""
     ui = fu.UIManager
     disp = g["bmd"].UIDispatcher(ui)
-    text = ("{} Nuke-Skript(e) gibt es schon:\n\n{}\n\nUeberschreiben? Vorher wird von jedem eine Sicherung "
-            ".bak_<Datum> daneben angelegt. Ueberspringen laesst sie unveraendert.").format(
+    text = ("{} Nuke script(s) already exist:\n\n{}\n\nOverwrite? A backup .bak_<date> of each is saved "
+            "next to it first. Skip leaves them unchanged.").format(
                 len(paths), "\n".join(paths))
-    win_ = disp.AddWindow({"ID": "VFXOverwriteWin", "WindowTitle": "Nuke-Skripte vorhanden",
+    win_ = disp.AddWindow({"ID": "VFXOverwriteWin", "WindowTitle": "Nuke scripts exist",
                            "Geometry": [300, 200, 760, 380]},
                           [ui.VGroup([ui.TextEdit({"ID": "Body", "Text": text, "ReadOnly": True}),
                                       ui.HGroup({"Weight": 0}, [ui.HGap(0, 1),
-                                                                ui.Button({"ID": "Yes", "Text": "Ueberschreiben"}),
-                                                                ui.Button({"ID": "No", "Text": "Ueberspringen"})])])])
+                                                                ui.Button({"ID": "Yes", "Text": "Overwrite"}),
+                                                                ui.Button({"ID": "No", "Text": "Skip"})])])])
     answer = {"yes": False}
 
     def yes(ev):
@@ -1895,11 +1895,11 @@ def run_nuke_scripts(session, tasks, settings, report):
             os.makedirs(folder)
         with open(win(t.target), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(nuke_script(t, settings, fps))
-        report.done.append("Nuke-Skript {}{}".format(t.target, " (ueberschrieben)" if t.extra.get("overwrite") else ""))
+        report.done.append("Nuke script {}{}".format(t.target, " (overwritten)" if t.extra.get("overwrite") else ""))
 
 
 def execute(session, tasks, settings, launch=True):
-    report = Report("VFX Export", ("Erledigt / gestartet", "Uebersprungen"))
+    report = Report("VFX Export", ("Done / started", "Skipped"))
     for t in tasks:
         if t.problem:
             report.skipped.append("{} {}: {}".format(t.kind, t.clip.get("clip"), t.problem))
@@ -1909,14 +1909,14 @@ def execute(session, tasks, settings, launch=True):
     bat, jobs = write_batch(tasks, settings, workdir)
     n_copy = sum(1 for t in tasks if not t.problem and t.extra.get("pid") in ("copy", "delivery"))
     if bat:
-        report.done.append("Hintergrund: {} Kopien, {} Nuke-Jobs ({})".format(n_copy, len(jobs), bat))
+        report.done.append("Background: {} copies, {} Nuke jobs ({})".format(n_copy, len(jobs), bat))
         if launch and os.name == "nt":
             os.startfile(bat)
     run_thumbs(tasks, settings, report)
     try:
         run_review(session, tasks, settings, report)
     except Exception as exc:
-        report.errors.append("Review-MOV: {}".format(exc))
+        report.errors.append("Review MOV: {}".format(exc))
     return report
 
 
@@ -1928,10 +1928,10 @@ def _ui_row_preset(ui, p):
     pid = p["id"]
     row = [ui.CheckBox({"ID": "on_" + pid, "Text": p["name"], "Checked": bool(p["on"]), "Weight": 0,
                         "MinimumSize": [150, 24]}),
-           ui.Label({"Text": "Spuren", "Weight": 0}),
+           ui.Label({"Text": "Tracks", "Weight": 0}),
            ui.LineEdit({"ID": "tracks_" + pid, "Text": p.get("tracks", ""), "Weight": 0,
                         "MinimumSize": [110, 24], "MaximumSize": [140, 24],
-                        "PlaceholderText": "alle"}),
+                        "PlaceholderText": "all"}),
            ui.LineEdit({"ID": "path_" + pid, "Text": p["path"], "Weight": 1}),
            _pick_button(ui, "path_" + pid)]
     if "range" in p:
@@ -1945,7 +1945,7 @@ def _ui_row_preset(ui, p):
     rows = [ui.HGroup({"Weight": 0}, row)]
     if pid == "denoise":
         rows.append(ui.HGroup({"Weight": 0}, [
-            ui.HGap(160, 0), ui.Label({"Text": "Neat-Vorlage (.nk mit einem Read und einem Write)", "Weight": 0}),
+            ui.HGap(160, 0), ui.Label({"Text": "Neat template (.nk with one Read and one Write)", "Weight": 0}),
             ui.LineEdit({"ID": "template_denoise", "Text": p.get("template", ""), "Weight": 1}),
             _pick_button(ui, "template_denoise")]))
     if pid == "nuke":
@@ -1959,16 +1959,16 @@ def _ui_row_preset(ui, p):
             ui.Label({"Text": "HiddenOUT", "Weight": 0}),
             ui.LineEdit({"ID": "hidden_nuke", "Text": p.get("hidden", ""), "Weight": 0,
                          "MinimumSize": [120, 24], "MaximumSize": [160, 24]}),
-            ui.CheckBox({"ID": "shotsetup_nuke", "Text": "F3 ShotSetup im Hintergrund",
+            ui.CheckBox({"ID": "shotsetup_nuke", "Text": "F3 ShotSetup in the background",
                          "Checked": bool(p.get("shotsetup", True)), "Weight": 0})]))
     if pid == "render":
         rows.append(ui.HGroup({"Weight": 0}, [
             ui.HGap(160, 0),
-            ui.Label({"Text": "rendert vorhandene Skripte (Write_exr, Pfad aus 02) im Hintergrund.  {version}",
+            ui.Label({"Text": "renders existing scripts (Write_exr, path from 02) in the background.  {version}",
                       "Weight": 0}),
             ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
                          "MaximumSize": [50, 24],
-                         "ToolTip": "Einsetzen danach mit VFX Import > 02 Nuke-Render"}),
+                         "ToolTip": "Then bring them in with VFX Import > 05 Nuke Render"}),
             ui.HGap(0, 1)]))
     return rows
 
@@ -2014,7 +2014,7 @@ PICKERS.update(dict(("path_" + pid, "dir_tpl") for pid in PRESET_IDS))
 
 
 def _pick_button(ui, field):
-    tip = "Datei auswaehlen" if PICKERS[field].startswith("file") else "Ordner auswaehlen"
+    tip = "Choose file" if PICKERS[field].startswith("file") else "Choose folder"
     return ui.Button({"ID": "Pick_" + field, "Text": u"\U0001F4C1", "Weight": 0, "MinimumSize": [30, 24],
                       "MaximumSize": [34, 28], "ToolTip": tip})
 
@@ -2159,16 +2159,16 @@ def show_window(g):
     top = ui.HGroup({"Weight": 0}, [
         ui.HGap(0, 1),
         ui.Label({"ID": "Source", "Text": "", "Weight": 0}),
-        ui.Button({"ID": "BtnSave", "Text": "Fuers Projekt speichern", "Weight": 0,
-                   "ToolTip": "Einstellungen nur fuer dieses Resolve-Projekt speichern"}),
-        ui.Button({"ID": "BtnSaveDefault", "Text": "Als Standard speichern", "Weight": 0,
-                   "ToolTip": "Einstellungen als Standard fuer neue Projekte speichern"})])
+        ui.Button({"ID": "BtnSave", "Text": "Save for Project", "Weight": 0,
+                   "ToolTip": "Save the settings for this Resolve project only"}),
+        ui.Button({"ID": "BtnSaveDefault", "Text": "Save as Default", "Weight": 0,
+                   "ToolTip": "Save the settings as default for new projects"})])
     general = ui.HGroup({"Weight": 0}, [
         ui.Label({"Text": "{projectroot}", "Weight": 0}),
         ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
-                     "PlaceholderText": "automatisch: alles vor \\SCENES\\"}),
+                     "PlaceholderText": "automatic: everything before \\SCENES\\"}),
         _pick_button(ui, "projectroot"),
-        ui.Label({"Text": "Startframe", "Weight": 0}),
+        ui.Label({"Text": "Start frame", "Weight": 0}),
         ui.SpinBox({"ID": "start_frame", "Minimum": 0,
                     "Maximum": 100000, "Weight": 0, "MinimumSize": [80, 24]}),
         ui.Label({"Text": "Nuke", "Weight": 0}),
@@ -2180,13 +2180,13 @@ def show_window(g):
         _pick_button(ui, "nuke_dir")])
     tokens = ui.Label({"Weight": 0, "WordWrap": True, "Text":
                        "Tokens: {projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {version} "
-                       "{DD} {MM} {YYYY} {YY} {hh} {mm}.  Spuren: Namen der Resolve-Spuren mit Komma, leer = alle."})
+                       "{DD} {MM} {YYYY} {YY} {hh} {mm}.  Tracks: Resolve track names separated by commas, empty = all."})
     tree = ui.Tree({"ID": "Preview", "Weight": 1, "AlternatingRowColors": True, "RootIsDecorated": False})
     buttons = ui.HGroup({"Weight": 0}, [
         ui.Label({"ID": "Status", "Text": "", "Weight": 1}),
-        ui.Button({"ID": "BtnPreview", "Text": "Vorschau", "Weight": 0}),
-        ui.Button({"ID": "BtnExport", "Text": "Exportieren", "Weight": 0}),
-        ui.Button({"ID": "BtnClose", "Text": "Schliessen", "Weight": 0})])
+        ui.Button({"ID": "BtnPreview", "Text": "Preview", "Weight": 0}),
+        ui.Button({"ID": "BtnExport", "Text": "Export", "Weight": 0}),
+        ui.Button({"ID": "BtnClose", "Text": "Close", "Weight": 0})])
     win_ = disp.AddWindow({"ID": "VFXExportWin", "WindowTitle": "VFX Export", "Geometry": [120, 80, 1400, 820]},
                           [ui.VGroup([top, general] + rows + [tokens, tree, buttons])])
     items = win_.GetItems()
@@ -2209,7 +2209,7 @@ def show_window(g):
     names = list(CODECS)
     cur = preset(settings, "review").get("codec", "DNxHD")
     items["codec_review"].CurrentIndex = names.index(cur) if cur in names else 0
-    tree.SetHeaderLabels(["Export", "Clip", "Spur", "Shot", "Ziel"])
+    tree.SetHeaderLabels(["Export", "Clip", "Track", "Shot", "Target"])
     tree.ColumnCount = 5
     for i, wdt in enumerate((100, 200, 90, 140, 700)):
         tree.ColumnWidth[i] = wdt
@@ -2229,12 +2229,12 @@ def show_window(g):
                 it.Text[i] = str(val)
             tree.AddTopLevelItem(it)
         bad = sum(1 for t in tasks if t.problem)
-        items["Status"].Text = "Auswahl: {}.  {} Aufgaben{}".format(
-            scope, len(tasks), ", {} mit Problem".format(bad) if bad else "")
+        items["Status"].Text = "Scope: {}.  {} tasks{}".format(
+            scope, len(tasks), ", {} with problems".format(bad) if bad else "")
 
     def show_source():
-        items["Source"].Text = ("Einstellungen: dieses Projekt" if state["source"] == "projekt"
-                                else "Einstellungen: Standard")
+        items["Source"].Text = ("Settings: this project" if state["source"] == "projekt"
+                                else "Settings: default")
 
     def save(ev=None):
         s = read_ui(items, state["settings"])
@@ -2242,13 +2242,13 @@ def show_window(g):
         path = save_settings(s, project_settings_path(session.project))
         state["source"] = "projekt"
         show_source()
-        items["Status"].Text = "Fuers Projekt gespeichert: " + path
+        items["Status"].Text = "Saved for project: " + path
 
     def save_default(ev=None):
         s = read_ui(items, state["settings"])
         state["settings"] = s
         path = save_settings(s)
-        items["Status"].Text = "Als Standard gespeichert: " + path
+        items["Status"].Text = "Saved as default: " + path
 
     def export(ev=None):
         # Nur planen und Fenster schliessen. Exportiert wird erst nach dem Ende der
@@ -2314,9 +2314,9 @@ def show_window(g):
     if existing and ask_overwrite(g, fu, [t.target for t in existing]):
         backups = allow_overwrite(state["tasks"])
     report = execute(session, state["tasks"], dict(s, _all_clips=all_clips))
-    report.info.append("Auswahl: {}\n".format(scope))
+    report.info.append("Scope: {}\n".format(scope))
     if backups:
-        report.info.append("Sicherungen der alten Skripte: {} (.bak_...)\n".format(len(backups)))
+        report.info.append("Backups of the old scripts: {} (.bak_...)\n".format(len(backups)))
     show_popup(g, "VFX Export", report.text())
 
 
@@ -2325,7 +2325,7 @@ def run_window(g):
         show_window(g)
     except Exception as exc:
         import traceback
-        show_popup(g, "VFX Export", "Fehler: {}\n\n{}".format(exc, traceback.format_exc()))
+        show_popup(g, "VFX Export", "Error: {}\n\n{}".format(exc, traceback.format_exc()))
 
 """
 VFX Copy Cuts wie in Nuke Studio: Die Schnitte einer Spur (z.B. VFX oder BG) auf ein langes
@@ -2347,12 +2347,12 @@ def cut_pieces(cuts, refs):
             pieces.append([cp, rp, a, rl + (a - rs), b - a, True])
             covered += b - a
         if covered == 0:
-            problems.append((cp, "kein Referenz-Clip darunter"))
+            problems.append((cp, "no reference clip below"))
         elif covered < ce - cs:
             for p in pieces:
                 if p[0] is cp:
                     p[5] = False
-            problems.append((cp, "Referenz deckt nur {} von {} Frames ab".format(covered, ce - cs)))
+            problems.append((cp, "reference covers only {} of {} frames".format(covered, ce - cs)))
     return pieces, problems
 
 
@@ -2376,7 +2376,7 @@ def copy_cuts(session, cut_track, ref_track, report):
     cuts = [_span(i) + (i,) for i in (tl.GetItemListInTrack("video", cut_track) or [])]
     refs = [_span(i) + (i,) for i in (tl.GetItemListInTrack("video", ref_track) or [])]
     if not cuts or not refs:
-        report.errors.append("Spur ohne Clips ({} Schnitte, {} Referenz-Clips)".format(len(cuts), len(refs)))
+        report.errors.append("track without clips ({} cuts, {} reference clips)".format(len(cuts), len(refs)))
         return
     pieces, problems = cut_pieces(cuts, refs)
     for cp, why in problems:
@@ -2385,7 +2385,7 @@ def copy_cuts(session, cut_track, ref_track, report):
         return
     names = _track_names(tl)
     if not tl.AddTrack("video"):
-        report.errors.append("Neue Spur konnte nicht angelegt werden")
+        report.errors.append("Could not create the new track")
         return
     target = tl.GetTrackCount("video")
     tl.SetTrackName("video", target, "{}_cuts".format(names[ref_track - 1]))
@@ -2416,35 +2416,35 @@ def copy_cuts(session, cut_track, ref_track, report):
             tl.DeleteClips([cand], False)
         name = clean_clip_name(cp.GetName())
         if item is None:
-            report.errors.append("{}: Stueck nicht angelegt".format(name))
+            report.errors.append("{}: piece not created".format(name))
             continue
         item.SetName(name)
-        report.done.append("{} ({} Frames)".format(name, length))
-    report.info.append("Neue Spur V{} \"{}_cuts\", Referenz V{} bleibt unveraendert\n".format(
+        report.done.append("{} ({} frames)".format(name, length))
+    report.info.append("New track V{} \"{}_cuts\", reference V{} stays unchanged\n".format(
         target, names[ref_track - 1], ref_track))
 
 
 def run_copycuts(g):
     title = "VFX Copy Cuts"
-    report = Report(title, ("Angelegt", "Uebersprungen"))
+    report = Report(title, ("Created", "Skipped"))
     try:
         resolve = get_resolve(g)
         session = ResolveSession(resolve)
         names = _track_names(session.timeline)
         if len(names) < 2:
-            raise RuntimeError("Die Timeline braucht mindestens zwei Videospuren.")
+            raise RuntimeError("The timeline needs at least two video tracks.")
         fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
         ui = fu.UIManager
         disp = g["bmd"].UIDispatcher(ui)
         win = disp.AddWindow({"ID": "VFXCopyCutsWin", "WindowTitle": title, "Geometry": [400, 300, 460, 170]},
                              [ui.VGroup([
-                                 ui.HGroup([ui.Label({"Text": "Schnitte von Spur", "Weight": 0, "MinimumSize": [150, 24]}),
+                                 ui.HGroup([ui.Label({"Text": "Cuts from track", "Weight": 0, "MinimumSize": [150, 24]}),
                                             ui.ComboBox({"ID": "Cuts"})]),
-                                 ui.HGroup([ui.Label({"Text": "auf Referenz-Spur", "Weight": 0, "MinimumSize": [150, 24]}),
+                                 ui.HGroup([ui.Label({"Text": "onto reference track", "Weight": 0, "MinimumSize": [150, 24]}),
                                             ui.ComboBox({"ID": "Ref"})]),
                                  ui.HGroup({"Weight": 0}, [ui.HGap(0, 1),
                                                            ui.Button({"ID": "Go", "Text": "Copy Cuts"}),
-                                                           ui.Button({"ID": "Cancel", "Text": "Abbrechen"})])])])
+                                                           ui.Button({"ID": "Cancel", "Text": "Cancel"})])])])
         it = win.GetItems()
         for i, n in enumerate(names):
             it["Cuts"].AddItem("V{}  {}".format(i + 1, n))
@@ -2470,7 +2470,7 @@ def run_copycuts(g):
         if not choice:
             return report
         if choice["cut"] == choice["ref"]:
-            raise RuntimeError("Schnitt-Spur und Referenz-Spur muessen verschieden sein.")
+            raise RuntimeError("Cut track and reference track must be different.")
         copy_cuts(session, choice["cut"], choice["ref"], report)
     except Exception as exc:
         report.errors.append(str(exc))
@@ -2548,33 +2548,33 @@ def apply_color(project, report, target=None):
     if target is None and os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as fh:
             saved = json.load(fh)
-        report.info.append("Gespeicherter Standard: {}\n".format(path))
+        report.info.append("Saved default: {}\n".format(path))
         order = [k for k, _ in COLOR_TARGET] + [k for k in COLOR_KEYS if k not in dict(COLOR_TARGET)]
         target = [(k, [saved[k]]) for k in order if k in saved and saved[k] not in (None, "")]
     elif target is None:
         target = COLOR_TARGET
     mode = str(_get(project, "colorScienceMode") or "")
     if mode.lower() not in ACES_MODES:
-        report.errors.append("Color Science ist '{}', nicht ACEScct.".format(mode or "?"))
-        report.info.append("Bitte einmal von Hand umstellen: File > Project Settings > Color Management >\n"
-                           "Color Science 'DaVinci ACEScct', speichern, dann dieses Skript erneut ausfuehren.\n"
-                           "(Das Skript stellt die Color Science absichtlich nicht selbst um, Resolve stuerzt dabei ab.)\n")
+        report.errors.append("Color science is '{}', not ACEScct.".format(mode or "?"))
+        report.info.append("Please switch it once by hand: File > Project Settings > Color Management >\n"
+                           "Color Science 'DaVinci ACEScct', save, then run this script again.\n"
+                           "(The script does not switch color science itself on purpose, Resolve crashes when it does.)\n")
         return
     target = [(k, c) for k, c in target if k not in NEVER_SET]
     for key, candidates in target:
         before = _get(project, key)
         if before is not None and str(before).lower() in [str(c).lower() for c in candidates[:1]]:
-            report.skipped.append("{} = {} (war schon so)".format(key, before))
+            report.skipped.append("{} = {} (already set)".format(key, before))
             continue
         hit = next((c for c in candidates if _set(project, key, c)), None)
         if hit is not None:
             report.done.append("{}: {} -> {}".format(key, before, hit))
         else:
-            report.errors.append("{}: keiner der Werte akzeptiert ({}), aktuell: {}".format(
+            report.errors.append("{}: none of the values accepted ({}), current: {}".format(
                 key, " / ".join(candidates), _get(project, key)))
     if report.errors:
-        report.info.append("Fehlende Werte bitte einmal von Hand setzen (Project Settings > Color Management)\n"
-                           "und dann 'VFX Farbe als Standard speichern' ausfuehren.\n")
+        report.info.append("Please set the missing values once by hand (Project Settings > Color Management)\n"
+                           "and then run 'VFX > Color Save as Default'.\n")
 
 
 def save_standard(project, report):
@@ -2586,7 +2586,7 @@ def save_standard(project, report):
         os.makedirs(folder)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2, ensure_ascii=False)
-    report.info.append("Gespeichert nach {}\n".format(path))
+    report.info.append("Saved to {}\n".format(path))
     report.done += ["{} = {}".format(k, v) for k, v in data.items()]
 
 
@@ -2595,18 +2595,18 @@ def show_color(project, report):
     report.done += ["{} = {}".format(k, settings.get(k)) for k in COLOR_KEYS if k in settings]
 
 
-COLOR_TITLES = {"apply": "VFX Farbe Setup", "save": "VFX Farbe als Standard speichern", "show": "VFX Farbe anzeigen"}
+COLOR_TITLES = {"apply": "VFX Color Setup", "save": "VFX Color Save as Default", "show": "VFX Color Show"}
 
 
 def run_color(g, mode):
     title = COLOR_TITLES[mode]
-    heads = {"apply": ("Gesetzt", "Unveraendert"), "save": ("Gespeichert", ""), "show": ("Aktuelle Werte", "")}
+    heads = {"apply": ("Set", "Unchanged"), "save": ("Saved", ""), "show": ("Current values", "")}
     report = Report(title, heads[mode])
     try:
         resolve = get_resolve(g)
         project = resolve.GetProjectManager().GetCurrentProject()
         if not project:
-            raise RuntimeError("Kein Projekt offen.")
+            raise RuntimeError("No project open.")
         {"apply": apply_color, "save": save_standard, "show": show_color}[mode](project, report)
         if mode == "apply":
             resolve.GetProjectManager().SaveProject()
@@ -2632,7 +2632,7 @@ import os
 
 # Preset -> Spur-Endung. Nur Presets, die Bildsequenzen in Shot-Ordner schreiben.
 BUILD_PRESETS = [("copy", "", "00 EXR Copy"), ("denoise", "_denoise", "01 Denoise"),
-                 ("nuke", "", "02 Nuke-Render"), ("delivery", "_delivery", "04 EXR Delivery")]
+                 ("nuke", "", "05 Nuke Render"), ("delivery", "_delivery", "04 EXR Delivery")]
 RENDER_TRACK = "VFX"   # Spur fuer die Nuke-Renders (z.B. v00 zum Pruefen)
 BUILD_SUFFIXES = tuple(s for _p, s, _l in BUILD_PRESETS if s) + ("_copy",)
 BUILD_DEFAULT = ("copy", "denoise")
@@ -2645,10 +2645,10 @@ def export_media(target, media):
     """Sequenz im Export-Ordner, die zur Original-Sequenz passt."""
     folder = os.path.dirname(target)
     if not os.path.isdir(folder):
-        return None, "Ordner fehlt: " + folder
+        return None, "folder missing: " + folder
     seqs = [m for m in scan_dir(folder) if m.is_sequence]
     if not seqs:
-        return None, "keine Sequenz in " + folder
+        return None, "no image sequence in " + folder
     want = (media.prefix, media.ext.lower()) if media is not None and media.is_sequence else None
     for m in seqs:
         if want and (m.prefix, m.ext.lower()) == want:
@@ -2662,10 +2662,10 @@ def export_span(clip, dn):
     first_src = media.first + int(clip["left"])
     last_src = first_src + int(clip["duration"]) - 1
     if first_src < dn.first or last_src > dn.last:
-        return None, "Export hat {}-{}, Schnitt braucht {}-{}".format(dn.first, dn.last, first_src, last_src)
+        return None, "export has {}-{}, cut needs {}-{}".format(dn.first, dn.last, first_src, last_src)
     missing = [f for f in (dn.missing or []) if first_src <= f <= last_src]
     if missing:
-        return None, "{} Frames fehlen im Export (z.B. {})".format(len(missing), missing[0])
+        return None, "{} frames missing in the export (e.g. {})".format(len(missing), missing[0])
     return (first_src - dn.first, int(clip["duration"])), None
 
 
@@ -2706,13 +2706,13 @@ def ensure_track(tl, src_index, name, report):
             target = None
     if target is None and (tl.GetTrackCount("video") or 0) == count:
         if not tl.AddTrack("video"):
-            raise RuntimeError("Neue Spur konnte nicht angelegt werden")
+            raise RuntimeError("Could not create the new track")
         target = tl.GetTrackCount("video")
     if target is None:
         target = tl.GetTrackCount("video")
     tl.SetTrackName("video", target, name)
     if target != src_index + 1:
-        report.info.append("Spur {} liegt ganz oben (V{}), Resolve konnte sie nicht direkt ueber V{} einfuegen.".format(
+        report.info.append("Track {} is at the top (V{}), Resolve could not insert it directly above V{}.".format(
             name, target, src_index))
     return target
 
@@ -2747,9 +2747,9 @@ def build_render(session, settings, report):
     clips, all_clips, scope = collect_clips(session, settings)
     tasks = plan_nuke(clips, dict(settings, _all_clips=all_clips), {"nuke": p}, lambda path: False)
     ver = p.get("nkversion") or "v01"
-    report.info.append("02 Nuke-Render {}: {}, Spur {}".format(ver, scope, RENDER_TRACK))
+    report.info.append("05 Nuke Render {}: {}, track {}".format(ver, scope, RENDER_TRACK))
     if not tasks:
-        report.info.append("  keine Shots gefunden")
+        report.info.append("  no shots found")
         return
     start = int(settings.get("start_frame", 1001))
     tl = session.timeline
@@ -2759,32 +2759,32 @@ def build_render(session, settings, report):
         m = t.clip
         label = "{}_{}".format(m["shot"], ver)
         write = t.extra.get("write") or ""
-        if not write or t.problem and "existiert schon" not in t.problem:
-            report.errors.append("{}: {}".format(label, t.problem or "kein Write-Pfad"))
+        if not write or t.problem and "already exists" not in t.problem:
+            report.errors.append("{}: {}".format(label, t.problem or "no Write path"))
             continue
         dn, problem = export_media(write.replace("####", "0000"), None)
         if problem:
-            report.skipped.append("{}: noch nicht gerendert ({})".format(label, problem))
+            report.skipped.append("{}: not rendered yet ({})".format(label, problem))
             continue
         length = int(m["duration"])
         if dn.first > start or dn.last < start + length - 1:
-            report.skipped.append("{}: Render hat {}-{}, Shot braucht {}-{}".format(
+            report.skipped.append("{}: render has {}-{}, shot needs {}-{}".format(
                 label, dn.first, dn.last, start, start + length - 1))
             continue
         missing = [f for f in (dn.missing or []) if start <= f < start + length]
         if missing:
-            report.skipped.append("{}: {} Frames fehlen (Render laeuft noch?)".format(label, len(missing)))
+            report.skipped.append("{}: {} frames missing (render still running?)".format(label, len(missing)))
             continue
         if track is None:
             count = tl.GetTrackCount("video") or 0
             track = ensure_track(tl, count, RENDER_TRACK, report)
         if _overlaps_on(tl, track, m["start"], m["end"]):
-            report.skipped.append("{}: auf {} liegt dort schon ein Clip".format(label, RENDER_TRACK))
+            report.skipped.append("{}: there is already a clip on {}".format(label, RENDER_TRACK))
             continue
         mpi = session.find_or_import(dn)
         item, mode = place(session, session.pool, mpi, track, m["start"], start - dn.first, length, dn.first, mode)
         if item is None:
-            report.errors.append("{}: konnte nicht in die Timeline gelegt werden".format(label))
+            report.errors.append("{}: could not be placed in the timeline".format(label))
             continue
         try:
             item.SetName(label)
@@ -2800,11 +2800,11 @@ def build_track(session, settings, pid, report):
     suffix, label_p = next((sfx, lab) for p_, sfx, lab in BUILD_PRESETS if p_ == pid)
     p = preset(settings, pid)
     clips, _all, scope = collect_clips(session, settings)
-    report.info.append("{}: {}, Spuren {}".format(label_p, scope, p.get("tracks") or "alle"))
+    report.info.append("{}: {}, tracks {}".format(label_p, scope, p.get("tracks") or "all"))
     todo = [c for c in clips if track_matches(c["track"], p.get("tracks"))
             and not (c["track"] or "").lower().endswith(BUILD_SUFFIXES)]
     if not todo:
-        report.info.append("  keine passenden Clips, Spuren im Preset pruefen (VFX Export)")
+        report.info.append("  no matching clips, check the tracks in the preset (VFX Export)")
         return
     tl = session.timeline
     mode = None
@@ -2812,7 +2812,7 @@ def build_track(session, settings, pid, report):
     for c in sorted(todo, key=lambda c: (c["track_index"], c["start"])):
         label = "{} ({})".format(c["clip"], c["track"])
         if c["media"] is None or not c["media"].is_sequence:
-            report.skipped.append("{}: keine Bildsequenz".format(label))
+            report.skipped.append("{}: not an image sequence".format(label))
             continue
         target, problem = _target(p["path"], c)
         if problem:
@@ -2828,7 +2828,7 @@ def build_track(session, settings, pid, report):
             continue
         if pid in REPLACE_PRESETS:
             if os.path.normcase(os.path.normpath(c["media"].dir)) == os.path.normcase(os.path.normpath(dn.dir)):
-                report.skipped.append("{}: ist schon die Kopie".format(label))
+                report.skipped.append("{}: already the copy".format(label))
                 continue
             mode = replace_with(session, c, dn, mode, label, report)
             continue
@@ -2847,12 +2847,12 @@ def build_track(session, settings, pid, report):
             tracks[name] = idx
         track = tracks[name]
         if _overlaps_on(tl, track, c["start"], c["end"]):
-            report.skipped.append("{}: auf {} liegt dort schon ein Clip".format(label, name))
+            report.skipped.append("{}: there is already a clip on {}".format(label, name))
             continue
         mpi = session.find_or_import(dn)
         item, mode = place(session, session.pool, mpi, track, c["start"], span[0], span[1], dn.first, mode)
         if item is None:
-            report.errors.append("{}: konnte nicht in die Timeline gelegt werden".format(label))
+            report.errors.append("{}: could not be placed in the timeline".format(label))
             continue
         try:
             item.SetName(c["clip"] + suffix)
@@ -2875,7 +2875,7 @@ def replace_with(session, c, dn, mode, label, report):
     except Exception:
         track = c["track_index"]
     if session._is_locked(items[0]):
-        report.skipped.append("{}: Spur gesperrt".format(label))
+        report.skipped.append("{}: track locked".format(label))
         return mode
     mpi_new = session.find_or_import(dn)
     src_first = c["media"].first
@@ -2884,7 +2884,7 @@ def replace_with(session, c, dn, mode, label, report):
         name = it.GetName()
         off = src_first + left - dn.first
         if off < 0 or off + length - 1 > dn.last - dn.first:
-            report.skipped.append("{}: Kopie deckt das Stueck ab {} nicht ab".format(label, rec))
+            report.skipped.append("{}: copy does not cover the piece at {}".format(label, rec))
             continue
         mpi_old = session.current_mpi(it)
         tl.DeleteClips([it], False)
@@ -2897,14 +2897,14 @@ def replace_with(session, c, dn, mode, label, report):
                     back.SetName(name)
                 except Exception:
                     pass
-            report.errors.append("{}: Ersetzen fehlgeschlagen{}".format(
-                label, ", Original wieder eingesetzt" if back is not None else ", ACHTUNG Original fehlt bei " + str(rec)))
+            report.errors.append("{}: replace failed{}".format(
+                label, ", original restored" if back is not None else ", WARNING original missing at " + str(rec)))
             continue
         try:
             new.SetName(name)
         except Exception:
             pass
-        report.done.append("{} ersetzt durch Kopie ({} Frames)".format(label, length))
+        report.done.append("{} replaced with copy ({} frames)".format(label, length))
     return mode
 
 
@@ -2913,14 +2913,14 @@ def ask_presets(g, resolve):
     fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
     ui = fu.UIManager
     disp = g["bmd"].UIDispatcher(ui)
-    rows = [ui.Label({"Text": "Ergebnisse dieser Exporte ueber die Originale legen:", "Weight": 0})]
+    rows = [ui.Label({"Text": "Put the results of these exports into the timeline:", "Weight": 0})]
     for pid, sfx, lab in BUILD_PRESETS:
-        hint = ("ersetzt die Clips auf ihrer Spur" if pid in REPLACE_PRESETS else
-                "Renders pro Shot auf Spur " + RENDER_TRACK if pid == "nuke" else "Spur <Spur>{}".format(sfx))
+        hint = ("replaces the clips on their track" if pid in REPLACE_PRESETS else
+                "renders per shot on track " + RENDER_TRACK if pid == "nuke" else "track <track>{}".format(sfx))
         rows.append(ui.CheckBox({"ID": "bt_" + pid, "Text": "{}   ({})".format(lab, hint),
                                  "Checked": pid in BUILD_DEFAULT, "Weight": 0}))
-    rows.append(ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "Go", "Text": "Einsetzen"}),
-                                          ui.Button({"ID": "Cancel", "Text": "Abbrechen"})]))
+    rows.append(ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "Go", "Text": "Import"}),
+                                          ui.Button({"ID": "Cancel", "Text": "Cancel"})]))
     win = disp.AddWindow({"ID": "VFXBuildTrackWin", "WindowTitle": "VFX Import",
                           "Geometry": [400, 300, 460, 220]}, [ui.VGroup(rows)])
     it = win.GetItems()
@@ -2944,7 +2944,7 @@ def ask_presets(g, resolve):
 
 def run_build_track(g, ids=None):
     title = "VFX Import"
-    report = Report(title, ("Eingesetzt", "Uebersprungen"))
+    report = Report(title, ("Imported", "Skipped"))
     try:
         resolve = get_resolve(g)
         if ids is None:
@@ -2993,26 +2993,26 @@ VERSION_CACHE_SEC = 10      # so lange wird ein Versionsordner nicht neu eingele
 
 # (ID, Beschriftung, Tooltip) pro Gruppe. Die Aktion steht in panel_actions().
 PANEL_GROUPS = [
-    ("Versionen", [
-        ("up", "Version Up", "Markierte Clips, sonst Clip unter dem Playhead eine Version hoch"),
-        ("down", "Version Down", "Markierte Clips, sonst Clip unter dem Playhead eine Version runter"),
-        ("latest", "Version Latest", "Markierte Clips, sonst Clip unter dem Playhead auf die neueste Version"),
-        ("latest_all", "Latest ganze Timeline", "Alle Videospuren auf die neueste Version"),
-        ("status_all", "Status ganze Timeline", "Zeigt, welche Clips veraltet sind, aendert nichts"),
+    ("Versions", [
+        ("up", "Version Up", "Selected clips, otherwise the clip under the playhead, one version up"),
+        ("down", "Version Down", "Selected clips, otherwise the clip under the playhead, one version down"),
+        ("latest", "Version Latest", "Selected clips, otherwise the clip under the playhead, to the latest version"),
+        ("latest_all", "Latest whole timeline", "All video tracks to the latest version"),
+        ("status_all", "Status whole timeline", "Shows which clips are outdated, changes nothing"),
     ]),
-    ("Ansicht", [
-        ("wipe", "Wipe an / aus", "Rechte Haelfte der VFX-Clips weg, darunter die Plate"),
-        ("names", "Clipnamen ganze Timeline", "Timeline-Clips wie in Nuke Studio benennen"),
+    ("View", [
+        ("wipe", "Wipe on / off", "Crops the right half of the VFX clips, plate below"),
+        ("names", "Clip names whole timeline", "Name timeline clips like Nuke Studio"),
     ]),
     ("Export", [
-        ("export", "VFX Export ...", "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery)"),
-        ("build_track", "VFX Import ...", "Export-Ergebnisse (Copy, Denoise, Nuke-Render, Delivery) aus den Shot-Ordnern ueber die Originale legen"),
-        ("copycuts", "Copy Cuts ...", "Schnitte einer Spur auf ein langes Referenz-File uebertragen"),
+        ("export", "VFX Export ...", "Window with all exports (EXR Copy, Denoise, Nuke Script, Review, Delivery, Nuke Render)"),
+        ("build_track", "VFX Import ...", "Put export results (Copy, Denoise, Nuke Render, Delivery) from the shot folders into the timeline"),
+        ("copycuts", "Copy Cuts ...", "Transfer the cuts of one track onto a long reference file"),
     ]),
-    ("Farbe", [
-        ("color_apply", "Farbe Setup", "ACES 2.0, Output Rec.709 SDR im aktuellen Projekt"),
-        ("color_show", "Farbe anzeigen", "Aktuelle Farbeinstellungen zeigen, aendert nichts"),
-        ("color_save", "Farbe als Standard", "Farbeinstellungen dieses Projekts als Standard speichern"),
+    ("Color", [
+        ("color_apply", "Color Setup", "ACES 2.0, output Rec.709 SDR in the current project"),
+        ("color_show", "Color Show", "Show the current color settings, changes nothing"),
+        ("color_save", "Color Save as Default", "Save this project's color settings as default"),
     ]),
 ]
 
@@ -3021,10 +3021,10 @@ PANEL_GROUPS = [
 # damit ein Update der Skripte sofort greift, ohne das Panel neu zu oeffnen.
 ACTION_SCRIPTS = {
     "up": "VFX/Version Up.py", "down": "VFX/Version Down.py", "latest": "VFX/Version Latest.py",
-    "latest_all": "VFX/Version Latest (ganze Timeline).py", "status_all": "VFX/Version Status (ganze Timeline).py",
-    "wipe": "VFX/Wipe an-aus.py", "names": "VFX/Clipnamen (ganze Timeline).py", "export": "VFX/Export.py",
-    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Import.py", "color_apply": "VFX/Farbe Setup.py",
-    "color_show": "VFX/Farbe anzeigen.py", "color_save": "VFX/Farbe als Standard speichern.py",
+    "latest_all": "VFX/Version Latest (whole timeline).py", "status_all": "VFX/Version Status (whole timeline).py",
+    "wipe": "VFX/Wipe on-off.py", "names": "VFX/Clip Names (whole timeline).py", "export": "VFX/Export.py",
+    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Import.py", "color_apply": "VFX/Color Setup.py",
+    "color_show": "VFX/Color Show.py", "color_save": "VFX/Color Save as Default.py",
 }
 HOST_GLOBALS = ("resolve", "fusion", "fu", "bmd", "app", "comp", "composition", "__builtins__")
 
@@ -3204,7 +3204,7 @@ class VersionCache(object):
 def clip_info(session, item, cache=None):
     """Zeilen fuer die Info-Anzeige und ein Zustand: 'none', 'plain', 'latest', 'old'."""
     if item is None:
-        return ["Kein Clip unter dem Playhead"], "none"
+        return ["No clip under the playhead"], "none"
     try:
         name = item.GetName()
     except Exception:
@@ -3217,16 +3217,16 @@ def clip_info(session, item, cache=None):
             tname = session.timeline.GetTrackName(ttype, idx) or ""
         except Exception:
             pass
-        lines.append("Spur V{}{}".format(idx, "  " + tname if tname else ""))
+        lines.append("Track V{}{}".format(idx, "  " + tname if tname else ""))
     except Exception:
         pass
     media = session.media_of(item)
     if media is None:
-        lines.append("keine Datei")
+        lines.append("no file")
         return lines, "plain"
     versions = (cache.versions(media) if cache else find_versions(media)) or []
     if not versions:
-        lines.append("keine Versionen gefunden")
+        lines.append("no versions found")
         return lines, "plain"
     cur = next((v.number for v in versions if v.media.key() == media.key()), None)
     latest = versions[-1].number
@@ -3235,14 +3235,14 @@ def clip_info(session, item, cache=None):
         takes = int(item.GetTakesCount() or 0)
     except Exception:
         pass
-    lines.append("Version v{:02d} von {}".format(cur, ", ".join("v{:02d}".format(v.number) for v in versions[-6:]))
-                 if cur is not None else "Version unbekannt")
+    lines.append("Version v{:02d} of {}".format(cur, ", ".join("v{:02d}".format(v.number) for v in versions[-6:]))
+                 if cur is not None else "Version unknown")
     if takes:
-        lines.append("{} Takes im Clip".format(takes))
+        lines.append("{} takes in the clip".format(takes))
     if cur is not None and cur < latest:
-        lines.append("Neuere Version: v{:02d}".format(latest))
+        lines.append("Newer version: v{:02d}".format(latest))
         return lines, "old"
-    lines.append("Neueste Version")
+    lines.append("Latest version")
     return lines, "latest"
 
 
@@ -3277,7 +3277,7 @@ def show_panel(g):
                   "Alignment": {"AlignTop": True, "AlignLeft": True}}),
         ui.HGroup({"Weight": 0}, [
             ui.CheckBox({"ID": "Live", "Text": "Live", "Checked": bool(settings.get("live", LIVE_INFO)), "Weight": 1}),
-            ui.Button({"ID": "Refresh", "Text": "Info", "Weight": 0, "ToolTip": "Info jetzt aktualisieren"}),
+            ui.Button({"ID": "Refresh", "Text": "Info", "Weight": 0, "ToolTip": "Refresh info now"}),
         ]),
     ]
     button_ids = []
@@ -3290,11 +3290,11 @@ def show_panel(g):
     content += [
         ui.VGap(0, 1),
         ui.Label({"ID": "Status", "Text": "", "WordWrap": True, "Weight": 0}),
-        ui.Button({"ID": "BtnClose", "Text": "Panel schliessen", "Weight": 0}),
+        ui.Button({"ID": "BtnClose", "Text": "Close Panel", "Weight": 0}),
     ]
     area = work_area()
     geo = start_geometry(settings.get("geometry"), area)
-    panel_log("Start, Bildschirm {} Panel {}".format(area, geo))
+    panel_log("Start, screen {} panel {}".format(area, geo))
     props = {"ID": "VFXPanel", "WindowTitle": "VFX", "Geometry": geo}
     if STAY_ON_TOP:
         props["WindowFlags"] = {"Window": True, "WindowStaysOnTopHint": True}
@@ -3343,7 +3343,7 @@ def show_panel(g):
                 update_info()
         disp.On.VFXPanelTimer.Timeout = tick
     except Exception as exc:
-        panel_log("Kein Timer: {}".format(exc))
+        panel_log("No timer: {}".format(exc))
         timer = None
 
     def set_enabled(on):
@@ -3376,21 +3376,21 @@ def show_panel(g):
             disp.RunLoop()
             _timer(timer, "Stop")
             if state["closed"] or not state["action"]:
-                panel_log("Ende ({})".format("geschlossen" if state["closed"] else "Schleife ohne Aktion beendet"))
+                panel_log("End ({})".format("closed" if state["closed"] else "loop ended without action"))
                 break
             bid = state["action"]
             label = next(t for _g, bs in PANEL_GROUPS for b, t, _tip in bs if b == bid)
             state["busy"] = True
             set_enabled(False)
             items["Status"].Text = label + " ..."
-            panel_log("Aktion " + bid)
+            panel_log("Action " + bid)
             try:
                 run_installed(g, bid, actions[bid])
-                items["Status"].Text = "{}: fertig ({})".format(label, time.strftime("%H:%M"))
+                items["Status"].Text = "{}: done ({})".format(label, time.strftime("%H:%M"))
             except Exception as exc:
                 import traceback
-                panel_log("Fehler {}: {}".format(bid, traceback.format_exc()))
-                items["Status"].Text = "{}: Fehler".format(label)
+                panel_log("Error {}: {}".format(bid, traceback.format_exc()))
+                items["Status"].Text = "{}: error".format(label)
                 show_popup(g, "VFX Panel", "{}: {}\n\n{}".format(label, exc, traceback.format_exc()))
             state["busy"] = False
             set_enabled(True)
@@ -3415,7 +3415,7 @@ def run_panel(g):
         show_panel(g)
     except Exception as exc:
         import traceback
-        panel_log("Fehler: " + traceback.format_exc())
-        show_popup(g, "VFX Panel", "Fehler: {}\n\n{}".format(exc, traceback.format_exc()))
+        panel_log("Error: " + traceback.format_exc())
+        show_popup(g, "VFX Panel", "Error: {}\n\n{}".format(exc, traceback.format_exc()))
 
 run_panel(globals())

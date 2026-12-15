@@ -99,7 +99,7 @@ def main():
         for pid in ("copy", "denoise", "nuke", "thumbs"):
             xw.preset(settings, pid)["on"] = True
         clips, all_clips, scope = xw.collect_clips(session, settings)
-        check(len(clips) == 3 and "ganze Timeline" in scope, "ohne Auswahl: ganze Timeline")
+        check(len(clips) == 3 and "whole timeline" in scope, "ohne Auswahl: ganze Timeline")
         check({c["shot"] for c in clips} == {"JPT_0016_010"}, "alle Clips Shot JPT_0016_010")
         tasks = xw.plan(clips, dict(settings, _all_clips=all_clips))
         kinds = sorted(t.extra["pid"] for t in tasks)
@@ -151,8 +151,8 @@ def main():
         report = xw.execute(session, tasks, dict(settings, _all_clips=all_clips), launch=False)
         check(os.path.isfile(nk.target), ".nk geschrieben")
         check(i_bg.exported and i_bg.exported[0][1]["maxDimension"] == 480, "Thumbnail 480 vom BG-Clip")
-        bat = [d for d in report.done if d.startswith("Hintergrund")]
-        check(bat and "1 Kopien, 2 Nuke-Jobs" in bat[0], "Batch: 1 Kopie, Denoise + ShotSetup, kein Render: " + str(bat))
+        bat = [d for d in report.done if d.startswith("Background")]
+        check(bat and "1 copies, 2 Nuke jobs" in bat[0], "Batch: 1 Kopie, Denoise + ShotSetup, kein Render: " + str(bat))
         batfile = bat[0].split("(")[-1].rstrip(")")
         body = open(batfile, encoding="utf-8").read()
         check(body.index("robocopy") < body.index("-t "), "erst kopieren, dann Nuke")
@@ -166,7 +166,7 @@ def main():
         # nicht ueberschreiben
         tasks2 = xw.plan(clips, dict(settings, _all_clips=all_clips))
         nk2 = next(t for t in tasks2 if t.extra["pid"] == "nuke")
-        check(nk2.problem and "nicht ueberschrieben" in nk2.problem, "vorhandene .nk wird nicht ueberschrieben")
+        check(nk2.problem and "not overwritten" in nk2.problem, "vorhandene .nk wird nicht ueberschrieben")
         check([t.target for t in xw.existing_nuke_tasks(tasks2)] == [nk2.target], "vorhandene .nk fuer die Rueckfrage gelistet")
         with open(nk2.target, "w") as fh:
             fh.write("ALT")
@@ -174,7 +174,7 @@ def main():
         check(baks == [nk2.target + ".bak_20261215_120000"] and open(baks[0]).read() == "ALT", "Sicherung .bak_<Datum> angelegt")
         check(nk2.problem is None and nk2.extra.get("overwrite"), "nach Bestaetigung freigegeben")
         rep2 = xw.execute(session, tasks2, dict(settings, _all_clips=all_clips), launch=False)
-        check(open(nk2.target).read() != "ALT" and any("(ueberschrieben)" in d for d in rep2.done), ".nk neu geschrieben")
+        check(open(nk2.target).read() != "ALT" and any("(overwritten)" in d for d in rep2.done), ".nk neu geschrieben")
         os.remove(baks[0])
 
         # 05 Nuke rendern: eigener Schritt, rendert nur vorhandene Skripte
@@ -184,13 +184,13 @@ def main():
         check([t.extra["pid"] for t in rt] == ["render"] and rt[0].problem is None and rt[0].target == nk2.target,
               "Render-Task fuer vorhandenes Skript")
         rep3 = xw.execute(session, rt, dict(rs, _all_clips=all_clips), launch=False)
-        b3 = [d for d in rep3.done if d.startswith("Hintergrund")]
+        b3 = [d for d in rep3.done if d.startswith("Background")]
         jobs3 = _json.loads(open(os.path.join(os.path.dirname(b3[0].split("(")[-1].rstrip(")")), "nuke_jobs.json"),
                                  encoding="utf-8").read())["jobs"]
         check([j["type"] for j in jobs3] == ["render"] and jobs3[0]["nk"] == nk2.target, "nur Render-Job: " + str(jobs3))
         xw.preset(rs, "render")["nkversion"] = "v09"
         rt9 = xw.plan(clips, dict(rs, _all_clips=all_clips))
-        check(rt9[0].problem and "fehlt" in rt9[0].problem, "Skript v09 fehlt: gemeldet, nichts gerendert")
+        check(rt9[0].problem and "missing" in rt9[0].problem, "Skript v09 fehlt: gemeldet, nichts gerendert")
         old = xw.merge_settings({"presets": [{"id": "nuke", "nkversion": "v00", "render": True}]})
         check(xw.preset(old, "render")["nkversion"] == "v00" and "render" not in xw.preset(old, "nuke"),
               "alte Einstellungen: Version fuer 05 aus 02 uebernommen")

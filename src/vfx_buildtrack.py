@@ -18,7 +18,7 @@ from vfx_exportwin import load_project_settings, preset, collect_clips, track_ma
 
 # Preset -> Spur-Endung. Nur Presets, die Bildsequenzen in Shot-Ordner schreiben.
 BUILD_PRESETS = [("copy", "", "00 EXR Copy"), ("denoise", "_denoise", "01 Denoise"),
-                 ("nuke", "", "02 Nuke-Render"), ("delivery", "_delivery", "04 EXR Delivery")]
+                 ("nuke", "", "05 Nuke Render"), ("delivery", "_delivery", "04 EXR Delivery")]
 RENDER_TRACK = "VFX"   # Spur fuer die Nuke-Renders (z.B. v00 zum Pruefen)
 BUILD_SUFFIXES = tuple(s for _p, s, _l in BUILD_PRESETS if s) + ("_copy",)
 BUILD_DEFAULT = ("copy", "denoise")
@@ -31,10 +31,10 @@ def export_media(target, media):
     """Sequenz im Export-Ordner, die zur Original-Sequenz passt."""
     folder = os.path.dirname(target)
     if not os.path.isdir(folder):
-        return None, "Ordner fehlt: " + folder
+        return None, "folder missing: " + folder
     seqs = [m for m in scan_dir(folder) if m.is_sequence]
     if not seqs:
-        return None, "keine Sequenz in " + folder
+        return None, "no image sequence in " + folder
     want = (media.prefix, media.ext.lower()) if media is not None and media.is_sequence else None
     for m in seqs:
         if want and (m.prefix, m.ext.lower()) == want:
@@ -48,10 +48,10 @@ def export_span(clip, dn):
     first_src = media.first + int(clip["left"])
     last_src = first_src + int(clip["duration"]) - 1
     if first_src < dn.first or last_src > dn.last:
-        return None, "Export hat {}-{}, Schnitt braucht {}-{}".format(dn.first, dn.last, first_src, last_src)
+        return None, "export has {}-{}, cut needs {}-{}".format(dn.first, dn.last, first_src, last_src)
     missing = [f for f in (dn.missing or []) if first_src <= f <= last_src]
     if missing:
-        return None, "{} Frames fehlen im Export (z.B. {})".format(len(missing), missing[0])
+        return None, "{} frames missing in the export (e.g. {})".format(len(missing), missing[0])
     return (first_src - dn.first, int(clip["duration"])), None
 
 
@@ -92,13 +92,13 @@ def ensure_track(tl, src_index, name, report):
             target = None
     if target is None and (tl.GetTrackCount("video") or 0) == count:
         if not tl.AddTrack("video"):
-            raise RuntimeError("Neue Spur konnte nicht angelegt werden")
+            raise RuntimeError("Could not create the new track")
         target = tl.GetTrackCount("video")
     if target is None:
         target = tl.GetTrackCount("video")
     tl.SetTrackName("video", target, name)
     if target != src_index + 1:
-        report.info.append("Spur {} liegt ganz oben (V{}), Resolve konnte sie nicht direkt ueber V{} einfuegen.".format(
+        report.info.append("Track {} is at the top (V{}), Resolve could not insert it directly above V{}.".format(
             name, target, src_index))
     return target
 
@@ -133,9 +133,9 @@ def build_render(session, settings, report):
     clips, all_clips, scope = collect_clips(session, settings)
     tasks = plan_nuke(clips, dict(settings, _all_clips=all_clips), {"nuke": p}, lambda path: False)
     ver = p.get("nkversion") or "v01"
-    report.info.append("02 Nuke-Render {}: {}, Spur {}".format(ver, scope, RENDER_TRACK))
+    report.info.append("05 Nuke Render {}: {}, track {}".format(ver, scope, RENDER_TRACK))
     if not tasks:
-        report.info.append("  keine Shots gefunden")
+        report.info.append("  no shots found")
         return
     start = int(settings.get("start_frame", 1001))
     tl = session.timeline
@@ -145,32 +145,32 @@ def build_render(session, settings, report):
         m = t.clip
         label = "{}_{}".format(m["shot"], ver)
         write = t.extra.get("write") or ""
-        if not write or t.problem and "existiert schon" not in t.problem:
-            report.errors.append("{}: {}".format(label, t.problem or "kein Write-Pfad"))
+        if not write or t.problem and "already exists" not in t.problem:
+            report.errors.append("{}: {}".format(label, t.problem or "no Write path"))
             continue
         dn, problem = export_media(write.replace("####", "0000"), None)
         if problem:
-            report.skipped.append("{}: noch nicht gerendert ({})".format(label, problem))
+            report.skipped.append("{}: not rendered yet ({})".format(label, problem))
             continue
         length = int(m["duration"])
         if dn.first > start or dn.last < start + length - 1:
-            report.skipped.append("{}: Render hat {}-{}, Shot braucht {}-{}".format(
+            report.skipped.append("{}: render has {}-{}, shot needs {}-{}".format(
                 label, dn.first, dn.last, start, start + length - 1))
             continue
         missing = [f for f in (dn.missing or []) if start <= f < start + length]
         if missing:
-            report.skipped.append("{}: {} Frames fehlen (Render laeuft noch?)".format(label, len(missing)))
+            report.skipped.append("{}: {} frames missing (render still running?)".format(label, len(missing)))
             continue
         if track is None:
             count = tl.GetTrackCount("video") or 0
             track = ensure_track(tl, count, RENDER_TRACK, report)
         if _overlaps_on(tl, track, m["start"], m["end"]):
-            report.skipped.append("{}: auf {} liegt dort schon ein Clip".format(label, RENDER_TRACK))
+            report.skipped.append("{}: there is already a clip on {}".format(label, RENDER_TRACK))
             continue
         mpi = session.find_or_import(dn)
         item, mode = place(session, session.pool, mpi, track, m["start"], start - dn.first, length, dn.first, mode)
         if item is None:
-            report.errors.append("{}: konnte nicht in die Timeline gelegt werden".format(label))
+            report.errors.append("{}: could not be placed in the timeline".format(label))
             continue
         try:
             item.SetName(label)
@@ -186,11 +186,11 @@ def build_track(session, settings, pid, report):
     suffix, label_p = next((sfx, lab) for p_, sfx, lab in BUILD_PRESETS if p_ == pid)
     p = preset(settings, pid)
     clips, _all, scope = collect_clips(session, settings)
-    report.info.append("{}: {}, Spuren {}".format(label_p, scope, p.get("tracks") or "alle"))
+    report.info.append("{}: {}, tracks {}".format(label_p, scope, p.get("tracks") or "all"))
     todo = [c for c in clips if track_matches(c["track"], p.get("tracks"))
             and not (c["track"] or "").lower().endswith(BUILD_SUFFIXES)]
     if not todo:
-        report.info.append("  keine passenden Clips, Spuren im Preset pruefen (VFX Export)")
+        report.info.append("  no matching clips, check the tracks in the preset (VFX Export)")
         return
     tl = session.timeline
     mode = None
@@ -198,7 +198,7 @@ def build_track(session, settings, pid, report):
     for c in sorted(todo, key=lambda c: (c["track_index"], c["start"])):
         label = "{} ({})".format(c["clip"], c["track"])
         if c["media"] is None or not c["media"].is_sequence:
-            report.skipped.append("{}: keine Bildsequenz".format(label))
+            report.skipped.append("{}: not an image sequence".format(label))
             continue
         target, problem = _target(p["path"], c)
         if problem:
@@ -214,7 +214,7 @@ def build_track(session, settings, pid, report):
             continue
         if pid in REPLACE_PRESETS:
             if os.path.normcase(os.path.normpath(c["media"].dir)) == os.path.normcase(os.path.normpath(dn.dir)):
-                report.skipped.append("{}: ist schon die Kopie".format(label))
+                report.skipped.append("{}: already the copy".format(label))
                 continue
             mode = replace_with(session, c, dn, mode, label, report)
             continue
@@ -233,12 +233,12 @@ def build_track(session, settings, pid, report):
             tracks[name] = idx
         track = tracks[name]
         if _overlaps_on(tl, track, c["start"], c["end"]):
-            report.skipped.append("{}: auf {} liegt dort schon ein Clip".format(label, name))
+            report.skipped.append("{}: there is already a clip on {}".format(label, name))
             continue
         mpi = session.find_or_import(dn)
         item, mode = place(session, session.pool, mpi, track, c["start"], span[0], span[1], dn.first, mode)
         if item is None:
-            report.errors.append("{}: konnte nicht in die Timeline gelegt werden".format(label))
+            report.errors.append("{}: could not be placed in the timeline".format(label))
             continue
         try:
             item.SetName(c["clip"] + suffix)
@@ -261,7 +261,7 @@ def replace_with(session, c, dn, mode, label, report):
     except Exception:
         track = c["track_index"]
     if session._is_locked(items[0]):
-        report.skipped.append("{}: Spur gesperrt".format(label))
+        report.skipped.append("{}: track locked".format(label))
         return mode
     mpi_new = session.find_or_import(dn)
     src_first = c["media"].first
@@ -270,7 +270,7 @@ def replace_with(session, c, dn, mode, label, report):
         name = it.GetName()
         off = src_first + left - dn.first
         if off < 0 or off + length - 1 > dn.last - dn.first:
-            report.skipped.append("{}: Kopie deckt das Stueck ab {} nicht ab".format(label, rec))
+            report.skipped.append("{}: copy does not cover the piece at {}".format(label, rec))
             continue
         mpi_old = session.current_mpi(it)
         tl.DeleteClips([it], False)
@@ -283,14 +283,14 @@ def replace_with(session, c, dn, mode, label, report):
                     back.SetName(name)
                 except Exception:
                     pass
-            report.errors.append("{}: Ersetzen fehlgeschlagen{}".format(
-                label, ", Original wieder eingesetzt" if back is not None else ", ACHTUNG Original fehlt bei " + str(rec)))
+            report.errors.append("{}: replace failed{}".format(
+                label, ", original restored" if back is not None else ", WARNING original missing at " + str(rec)))
             continue
         try:
             new.SetName(name)
         except Exception:
             pass
-        report.done.append("{} ersetzt durch Kopie ({} Frames)".format(label, length))
+        report.done.append("{} replaced with copy ({} frames)".format(label, length))
     return mode
 
 
@@ -299,14 +299,14 @@ def ask_presets(g, resolve):
     fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
     ui = fu.UIManager
     disp = g["bmd"].UIDispatcher(ui)
-    rows = [ui.Label({"Text": "Ergebnisse dieser Exporte ueber die Originale legen:", "Weight": 0})]
+    rows = [ui.Label({"Text": "Put the results of these exports into the timeline:", "Weight": 0})]
     for pid, sfx, lab in BUILD_PRESETS:
-        hint = ("ersetzt die Clips auf ihrer Spur" if pid in REPLACE_PRESETS else
-                "Renders pro Shot auf Spur " + RENDER_TRACK if pid == "nuke" else "Spur <Spur>{}".format(sfx))
+        hint = ("replaces the clips on their track" if pid in REPLACE_PRESETS else
+                "renders per shot on track " + RENDER_TRACK if pid == "nuke" else "track <track>{}".format(sfx))
         rows.append(ui.CheckBox({"ID": "bt_" + pid, "Text": "{}   ({})".format(lab, hint),
                                  "Checked": pid in BUILD_DEFAULT, "Weight": 0}))
-    rows.append(ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "Go", "Text": "Einsetzen"}),
-                                          ui.Button({"ID": "Cancel", "Text": "Abbrechen"})]))
+    rows.append(ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "Go", "Text": "Import"}),
+                                          ui.Button({"ID": "Cancel", "Text": "Cancel"})]))
     win = disp.AddWindow({"ID": "VFXBuildTrackWin", "WindowTitle": "VFX Import",
                           "Geometry": [400, 300, 460, 220]}, [ui.VGroup(rows)])
     it = win.GetItems()
@@ -330,7 +330,7 @@ def ask_presets(g, resolve):
 
 def run_build_track(g, ids=None):
     title = "VFX Import"
-    report = Report(title, ("Eingesetzt", "Uebersprungen"))
+    report = Report(title, ("Imported", "Skipped"))
     try:
         resolve = get_resolve(g)
         if ids is None:

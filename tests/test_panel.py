@@ -127,7 +127,7 @@ def main():
         resolve = tv.FakeResolve(tv.FakeProject(tl, pool))
         session = vp.ResolveSession(resolve)
         lines, state = vp.clip_info(session, item)
-        check(state == "old" and "Neuere Version: v03" in lines and "Spur V2  VFX" in lines,
+        check(state == "old" and "Newer version: v03" in lines and "Track V2  VFX" in lines,
               "Info v02: neuere v03 gemeldet {}".format(lines))
         lines, state = vp.clip_info(session, tv.FakeItem("JPT_0001_030_v03", v3, 0, 8))
         check(state == "latest", "Info v03: neueste")
@@ -168,7 +168,7 @@ def main():
         check(not any(r[2] for r in ran), "Buttons waehrend der Aktion gesperrt")
         check(ui.widgets["Btn_up"].Enabled is True, "Buttons danach wieder frei")
         check(disp.loops == 4, "Event-Schleife nach jeder Aktion neu gestartet ({})".format(disp.loops))
-        check("Neuere Version: v03" in ui.widgets["Info"].Text, "Live-Info im Panel")
+        check("Newer version: v03" in ui.widgets["Info"].Text, "Live-Info im Panel")
         check(os.path.isfile(vp.panel_settings_file()), "Position gespeichert")
         check(not disp.win.shown, "Panel nach Schliessen weg")
         check("WindowStaysOnTopHint" in disp.win.props.get("WindowFlags", {}), "Panel bleibt im Vordergrund")

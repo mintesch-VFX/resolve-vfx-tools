@@ -299,7 +299,7 @@ def main():
         check(i30.GetName() == "JPT_0001_030_v02", "Clipname nach Up: JPT_0001_030_v02 ohne Frames und .exr")
 
         r = core.run(g, "up")
-        check(i30.GetTakesCount() == 2 and r.skipped and "deckt" in r.skipped[0], "Up auf v03 uebersprungen (zu kurz)")
+        check(i30.GetTakesCount() == 2 and r.skipped and "cover" in r.skipped[0], "Up auf v03 uebersprungen (zu kurz)")
 
         r = core.run(g, "down")
         check(i30.GetSelectedTakeIndex() == 1 and len(pool.imports) == 1, "Down: vorhandener Take v01 gewaehlt, kein Neuimport")
@@ -313,13 +313,13 @@ def main():
 
         r = core.run(g, "down")
         check(i40.GetMediaPoolItem().fname.startswith("JPT_0001_040_v10_") and
-              any("fehlende" in x for x in r.skipped), "040 down auf v02 mit fehlendem Frame 1030 im Schnitt: uebersprungen")
+              any("missing" in x for x in r.skipped), "040 down auf v02 mit fehlendem Frame 1030 im Schnitt: uebersprungen")
 
         tl.selected = []
         tl.locked = {1}
         tl.current = i40
         r = core.run(g, "up")
-        check(r.skipped and "gesperrt" in r.skipped[0], "Gesperrte Spur wird nicht angefasst")
+        check(r.skipped and "locked" in r.skipped[0], "Gesperrte Spur wird nicht angefasst")
         tl.locked = set()
 
         r = core.run(g, "status", "all")

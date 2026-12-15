@@ -108,7 +108,7 @@ def main():
 
         rep = dp.Report("t", ("a", "b"))
         dp.build_track(session, settings, "denoise", rep)
-        check(len(tl.tracks[2]) == 1 and any("schon ein Clip" in s for s in rep.skipped), "zweimal: nichts doppelt")
+        check(len(tl.tracks[2]) == 1 and any("already a clip" in s for s in rep.skipped), "zweimal: nichts doppelt")
 
         # Resolve kann nicht einfuegen: Spur oben
         shutil.rmtree(tmp)
@@ -116,7 +116,7 @@ def main():
         session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, False)
         rep = dp.Report("t", ("a", "b"))
         dp.build_track(session, settings, "denoise", rep)
-        check(tl.names.get(3) == "BG_denoise" and len(tl.tracks[3]) == 1 and any("ganz oben" in s for s in rep.info),
+        check(tl.names.get(3) == "BG_denoise" and len(tl.tracks[3]) == 1 and any("at the top" in s for s in rep.info),
               "ohne Einfuegen: Spur oben, Hinweis im Bericht")
 
         # Denoise fehlt
@@ -125,7 +125,7 @@ def main():
         session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, True, with_denoise=False)
         rep = dp.Report("t", ("a", "b"))
         dp.build_track(session, settings, "denoise", rep)
-        check(len(tl.tracks) == 2 and any("Ordner fehlt" in s for s in rep.skipped), "ohne Denoise: keine Spur, Hinweis")
+        check(len(tl.tracks) == 2 and any("folder missing" in s for s in rep.skipped), "ohne Denoise: keine Spur, Hinweis")
 
         # Copy und Denoise in einem Schritt: Copy ersetzt auf der Originalspur, zerschnittene Clips bleiben zerschnitten
         shutil.rmtree(tmp)
@@ -165,7 +165,7 @@ def main():
         check(not rep.errors, "keine Fehler: " + str(rep.errors))
         rep = dp.Report("t", ("a", "b"))
         dp.build_track(session, settings, "copy", rep)
-        check(not rep.done and any("schon die Kopie" in x for x in rep.skipped), "zweimal: nichts doppelt ersetzt")
+        check(not rep.done and any("already the copy" in x for x in rep.skipped), "zweimal: nichts doppelt ersetzt")
 
         # Nuke-Render v01 pro Shot auf neue Spur VFX
         shutil.rmtree(tmp)
@@ -176,7 +176,7 @@ def main():
         rdir = os.path.join(root, "SCENES", "JPT_0016_010", "OUT", "JPT_0016_010_v01")
         rep = dp.Report("t", ("a", "b"))
         dp.build_track(session, settings, "nuke", rep)
-        check(len(tl.tracks) == 2 and any("noch nicht gerendert" in x for x in rep.skipped), "ohne Render: Hinweis, keine Spur")
+        check(len(tl.tracks) == 2 and any("not rendered yet" in x for x in rep.skipped), "ohne Render: Hinweis, keine Spur")
         tv.touch_seq(rdir, "JPT_0016_010_v01_", ".exr", 1001, 1128)
         rep = dp.Report("t", ("a", "b"))
         dp.build_track(session, settings, "nuke", rep)

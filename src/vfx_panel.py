@@ -35,26 +35,26 @@ VERSION_CACHE_SEC = 10      # so lange wird ein Versionsordner nicht neu eingele
 
 # (ID, Beschriftung, Tooltip) pro Gruppe. Die Aktion steht in panel_actions().
 PANEL_GROUPS = [
-    ("Versionen", [
-        ("up", "Version Up", "Markierte Clips, sonst Clip unter dem Playhead eine Version hoch"),
-        ("down", "Version Down", "Markierte Clips, sonst Clip unter dem Playhead eine Version runter"),
-        ("latest", "Version Latest", "Markierte Clips, sonst Clip unter dem Playhead auf die neueste Version"),
-        ("latest_all", "Latest ganze Timeline", "Alle Videospuren auf die neueste Version"),
-        ("status_all", "Status ganze Timeline", "Zeigt, welche Clips veraltet sind, aendert nichts"),
+    ("Versions", [
+        ("up", "Version Up", "Selected clips, otherwise the clip under the playhead, one version up"),
+        ("down", "Version Down", "Selected clips, otherwise the clip under the playhead, one version down"),
+        ("latest", "Version Latest", "Selected clips, otherwise the clip under the playhead, to the latest version"),
+        ("latest_all", "Latest whole timeline", "All video tracks to the latest version"),
+        ("status_all", "Status whole timeline", "Shows which clips are outdated, changes nothing"),
     ]),
-    ("Ansicht", [
-        ("wipe", "Wipe an / aus", "Rechte Haelfte der VFX-Clips weg, darunter die Plate"),
-        ("names", "Clipnamen ganze Timeline", "Timeline-Clips wie in Nuke Studio benennen"),
+    ("View", [
+        ("wipe", "Wipe on / off", "Crops the right half of the VFX clips, plate below"),
+        ("names", "Clip names whole timeline", "Name timeline clips like Nuke Studio"),
     ]),
     ("Export", [
-        ("export", "VFX Export ...", "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery)"),
-        ("build_track", "VFX Import ...", "Export-Ergebnisse (Copy, Denoise, Nuke-Render, Delivery) aus den Shot-Ordnern ueber die Originale legen"),
-        ("copycuts", "Copy Cuts ...", "Schnitte einer Spur auf ein langes Referenz-File uebertragen"),
+        ("export", "VFX Export ...", "Window with all exports (EXR Copy, Denoise, Nuke Script, Review, Delivery, Nuke Render)"),
+        ("build_track", "VFX Import ...", "Put export results (Copy, Denoise, Nuke Render, Delivery) from the shot folders into the timeline"),
+        ("copycuts", "Copy Cuts ...", "Transfer the cuts of one track onto a long reference file"),
     ]),
-    ("Farbe", [
-        ("color_apply", "Farbe Setup", "ACES 2.0, Output Rec.709 SDR im aktuellen Projekt"),
-        ("color_show", "Farbe anzeigen", "Aktuelle Farbeinstellungen zeigen, aendert nichts"),
-        ("color_save", "Farbe als Standard", "Farbeinstellungen dieses Projekts als Standard speichern"),
+    ("Color", [
+        ("color_apply", "Color Setup", "ACES 2.0, output Rec.709 SDR in the current project"),
+        ("color_show", "Color Show", "Show the current color settings, changes nothing"),
+        ("color_save", "Color Save as Default", "Save this project's color settings as default"),
     ]),
 ]
 
@@ -63,10 +63,10 @@ PANEL_GROUPS = [
 # damit ein Update der Skripte sofort greift, ohne das Panel neu zu oeffnen.
 ACTION_SCRIPTS = {
     "up": "VFX/Version Up.py", "down": "VFX/Version Down.py", "latest": "VFX/Version Latest.py",
-    "latest_all": "VFX/Version Latest (ganze Timeline).py", "status_all": "VFX/Version Status (ganze Timeline).py",
-    "wipe": "VFX/Wipe an-aus.py", "names": "VFX/Clipnamen (ganze Timeline).py", "export": "VFX/Export.py",
-    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Import.py", "color_apply": "VFX/Farbe Setup.py",
-    "color_show": "VFX/Farbe anzeigen.py", "color_save": "VFX/Farbe als Standard speichern.py",
+    "latest_all": "VFX/Version Latest (whole timeline).py", "status_all": "VFX/Version Status (whole timeline).py",
+    "wipe": "VFX/Wipe on-off.py", "names": "VFX/Clip Names (whole timeline).py", "export": "VFX/Export.py",
+    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Import.py", "color_apply": "VFX/Color Setup.py",
+    "color_show": "VFX/Color Show.py", "color_save": "VFX/Color Save as Default.py",
 }
 HOST_GLOBALS = ("resolve", "fusion", "fu", "bmd", "app", "comp", "composition", "__builtins__")
 
@@ -246,7 +246,7 @@ class VersionCache(object):
 def clip_info(session, item, cache=None):
     """Zeilen fuer die Info-Anzeige und ein Zustand: 'none', 'plain', 'latest', 'old'."""
     if item is None:
-        return ["Kein Clip unter dem Playhead"], "none"
+        return ["No clip under the playhead"], "none"
     try:
         name = item.GetName()
     except Exception:
@@ -259,16 +259,16 @@ def clip_info(session, item, cache=None):
             tname = session.timeline.GetTrackName(ttype, idx) or ""
         except Exception:
             pass
-        lines.append("Spur V{}{}".format(idx, "  " + tname if tname else ""))
+        lines.append("Track V{}{}".format(idx, "  " + tname if tname else ""))
     except Exception:
         pass
     media = session.media_of(item)
     if media is None:
-        lines.append("keine Datei")
+        lines.append("no file")
         return lines, "plain"
     versions = (cache.versions(media) if cache else find_versions(media)) or []
     if not versions:
-        lines.append("keine Versionen gefunden")
+        lines.append("no versions found")
         return lines, "plain"
     cur = next((v.number for v in versions if v.media.key() == media.key()), None)
     latest = versions[-1].number
@@ -277,14 +277,14 @@ def clip_info(session, item, cache=None):
         takes = int(item.GetTakesCount() or 0)
     except Exception:
         pass
-    lines.append("Version v{:02d} von {}".format(cur, ", ".join("v{:02d}".format(v.number) for v in versions[-6:]))
-                 if cur is not None else "Version unbekannt")
+    lines.append("Version v{:02d} of {}".format(cur, ", ".join("v{:02d}".format(v.number) for v in versions[-6:]))
+                 if cur is not None else "Version unknown")
     if takes:
-        lines.append("{} Takes im Clip".format(takes))
+        lines.append("{} takes in the clip".format(takes))
     if cur is not None and cur < latest:
-        lines.append("Neuere Version: v{:02d}".format(latest))
+        lines.append("Newer version: v{:02d}".format(latest))
         return lines, "old"
-    lines.append("Neueste Version")
+    lines.append("Latest version")
     return lines, "latest"
 
 
@@ -319,7 +319,7 @@ def show_panel(g):
                   "Alignment": {"AlignTop": True, "AlignLeft": True}}),
         ui.HGroup({"Weight": 0}, [
             ui.CheckBox({"ID": "Live", "Text": "Live", "Checked": bool(settings.get("live", LIVE_INFO)), "Weight": 1}),
-            ui.Button({"ID": "Refresh", "Text": "Info", "Weight": 0, "ToolTip": "Info jetzt aktualisieren"}),
+            ui.Button({"ID": "Refresh", "Text": "Info", "Weight": 0, "ToolTip": "Refresh info now"}),
         ]),
     ]
     button_ids = []
@@ -332,11 +332,11 @@ def show_panel(g):
     content += [
         ui.VGap(0, 1),
         ui.Label({"ID": "Status", "Text": "", "WordWrap": True, "Weight": 0}),
-        ui.Button({"ID": "BtnClose", "Text": "Panel schliessen", "Weight": 0}),
+        ui.Button({"ID": "BtnClose", "Text": "Close Panel", "Weight": 0}),
     ]
     area = work_area()
     geo = start_geometry(settings.get("geometry"), area)
-    panel_log("Start, Bildschirm {} Panel {}".format(area, geo))
+    panel_log("Start, screen {} panel {}".format(area, geo))
     props = {"ID": "VFXPanel", "WindowTitle": "VFX", "Geometry": geo}
     if STAY_ON_TOP:
         props["WindowFlags"] = {"Window": True, "WindowStaysOnTopHint": True}
@@ -385,7 +385,7 @@ def show_panel(g):
                 update_info()
         disp.On.VFXPanelTimer.Timeout = tick
     except Exception as exc:
-        panel_log("Kein Timer: {}".format(exc))
+        panel_log("No timer: {}".format(exc))
         timer = None
 
     def set_enabled(on):
@@ -418,21 +418,21 @@ def show_panel(g):
             disp.RunLoop()
             _timer(timer, "Stop")
             if state["closed"] or not state["action"]:
-                panel_log("Ende ({})".format("geschlossen" if state["closed"] else "Schleife ohne Aktion beendet"))
+                panel_log("End ({})".format("closed" if state["closed"] else "loop ended without action"))
                 break
             bid = state["action"]
             label = next(t for _g, bs in PANEL_GROUPS for b, t, _tip in bs if b == bid)
             state["busy"] = True
             set_enabled(False)
             items["Status"].Text = label + " ..."
-            panel_log("Aktion " + bid)
+            panel_log("Action " + bid)
             try:
                 run_installed(g, bid, actions[bid])
-                items["Status"].Text = "{}: fertig ({})".format(label, time.strftime("%H:%M"))
+                items["Status"].Text = "{}: done ({})".format(label, time.strftime("%H:%M"))
             except Exception as exc:
                 import traceback
-                panel_log("Fehler {}: {}".format(bid, traceback.format_exc()))
-                items["Status"].Text = "{}: Fehler".format(label)
+                panel_log("Error {}: {}".format(bid, traceback.format_exc()))
+                items["Status"].Text = "{}: error".format(label)
                 show_popup(g, "VFX Panel", "{}: {}\n\n{}".format(label, exc, traceback.format_exc()))
             state["busy"] = False
             set_enabled(True)
@@ -457,5 +457,5 @@ def run_panel(g):
         show_panel(g)
     except Exception as exc:
         import traceback
-        panel_log("Fehler: " + traceback.format_exc())
-        show_popup(g, "VFX Panel", "Fehler: {}\n\n{}".format(exc, traceback.format_exc()))
+        panel_log("Error: " + traceback.format_exc())
+        show_popup(g, "VFX Panel", "Error: {}\n\n{}".format(exc, traceback.format_exc()))
