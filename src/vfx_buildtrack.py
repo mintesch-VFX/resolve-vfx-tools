@@ -14,7 +14,7 @@ Ergebnisse aus den Shot-Ordnern framegenau ueber die Originale in die Timeline l
 import os
 
 from vfx_versions_core import ResolveSession, Report, Media, show_popup, get_resolve, scan_dir  # BUILD:STRIP
-from vfx_exportwin import load_project_settings, preset, collect_clips, track_matches, _target, plan_nuke, plan_render  # BUILD:STRIP
+from vfx_exportwin import load_project_settings, preset, collect_clips, track_matches, _target, plan_nuke, plan_render, is_movie, movie_range, movie_piece_target  # BUILD:STRIP
 
 # Preset -> Spur-Endung. Nur Presets, die Bildsequenzen in Shot-Ordner schreiben.
 BUILD_PRESETS = [("copy", "", "00 EXR Copy"), ("denoise", "_denoise", "01 Denoise"),
@@ -194,9 +194,13 @@ def build_track(session, settings, pid, report):
         return
     tl = session.timeline
     mode = None
+    movie_mode = None
     tracks = {}
     for c in sorted(todo, key=lambda c: (c["track_index"], c["start"])):
         label = "{} ({})".format(c["clip"], c["track"])
+        if pid == "copy" and is_movie(c["media"]):
+            movie_mode = replace_movie(session, p, c, movie_mode, label, report)
+            continue
         if c["media"] is None or not c["media"].is_sequence:
             report.skipped.append("{}: not an image sequence".format(label))
             continue
@@ -252,7 +256,33 @@ def _piece(item):
     return start, int(round(item.GetDuration())), int(round(item.GetLeftOffset() or 0))
 
 
-def replace_with(session, c, dn, mode, label, report):
+def replace_movie(session, p, c, mode, label, report):
+    """Long ref movie: replace each piece with the ProRes piece rendered by EXR Copy."""
+    target, problem = _target(p["path"], c)
+    if problem:
+        report.errors.append("{}: {}".format(label, problem))
+        return mode
+    piece = movie_piece_target(target, c)
+    if os.path.normcase(os.path.normpath(piece)) == os.path.normcase(os.path.normpath(c["media"].pattern())):
+        report.skipped.append("{}: already the copy".format(label))
+        return mode
+    if not os.path.isfile(piece):
+        report.skipped.append("00 EXR Copy {}: piece missing: {}".format(label, piece))
+        return mode
+    folder = os.path.dirname(piece)
+    pm = next((m for m in scan_dir(folder) if not m.is_sequence
+               and os.path.normcase(os.path.normpath(m.pattern())) == os.path.normcase(os.path.normpath(piece))), None)
+    if pm is None:
+        report.skipped.append("00 EXR Copy {}: piece not readable: {}".format(label, piece))
+        return mode
+    a, b = movie_range(c, p.get("range", "cut"))
+    # movie frames count from 0 in Resolve: piece frame 0 = source frame a-1
+    return replace_with(session, c, pm, mode, label, report, src_first=0, dn_first=a - 1, dn_last=b - 1,
+                        place_first=0)
+
+
+def replace_with(session, c, dn, mode, label, report, src_first=None, dn_first=None, dn_last=None,
+                 place_first=None):
     """Jedes Stueck des Clips auf seiner Spur durch dasselbe Stueck der Kopie ersetzen."""
     tl = session.timeline
     items = [i for i in (c.get("items") or [c["item"]]) if i is not None]
@@ -264,17 +294,20 @@ def replace_with(session, c, dn, mode, label, report):
         report.skipped.append("{}: track locked".format(label))
         return mode
     mpi_new = session.find_or_import(dn)
-    src_first = c["media"].first
+    src_first = c["media"].first if src_first is None else src_first
+    dn_first = dn.first if dn_first is None else dn_first
+    dn_last = dn.last if dn_last is None else dn_last
+    place_first = dn.first if place_first is None else place_first
     for it in items:
         rec, length, left = _piece(it)
         name = it.GetName()
-        off = src_first + left - dn.first
-        if off < 0 or off + length - 1 > dn.last - dn.first:
+        off = src_first + left - dn_first
+        if off < 0 or off + length - 1 > dn_last - dn_first:
             report.skipped.append("{}: copy does not cover the piece at {}".format(label, rec))
             continue
         mpi_old = session.current_mpi(it)
         tl.DeleteClips([it], False)
-        new, mode = place(session, session.pool, mpi_new, track, rec, off, length, dn.first, mode)
+        new, mode = place(session, session.pool, mpi_new, track, rec, off, length, place_first, mode)
         if new is None:
             # Zurueck zum Original, damit nichts verloren geht
             back, _m = place(session, session.pool, mpi_old, track, rec, left, length, src_first, None)

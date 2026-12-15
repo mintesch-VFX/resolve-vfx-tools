@@ -118,7 +118,9 @@ A missing script is listed under Skipped. VFX Import > 03 Nuke Script Render the
 frame accurate on track VFX (same version choice).
 
 **Formats:** EXR Copy works for all image sequences (EXR, DPX, TIF, PNG, JPG …) with the cut plus source handles.
-Movie files (MOV, MP4, MXF) are copied whole, a container cannot be trimmed without transcoding. Denoise only works on
+Movie files (MOV, MP4, MXF), e.g. a long ref cut with Copy Cuts, are not copied: each piece is rendered by Nuke
+in the background as ProRes 422 Proxy (cut plus source handles, timecode kept, no color change) to
+`<copy folder>/{shot}_{track}.mov`. The Nuke script reads that piece, VFX Import replaces the cut pieces with it. Denoise only works on
 image sequences. VFX Import only brings in image sequences. Only clips on the tracks in the row's Tracks field are exported.
 
 Only one export is active at a time: one checkbox clears the others. For a Nuke script that points to the copy or denoise,

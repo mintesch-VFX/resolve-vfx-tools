@@ -329,6 +329,45 @@ def source_range(clip, mode, handles):
     return max(first, media.first), min(last, media.last)
 
 
+def _int(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def is_movie(media):
+    return media is not None and not media.is_sequence and media.ext.lower() in MOVIE_EXTS
+
+
+def movie_range(clip, mode):
+    """Movie files (long ref QuickTime): frames in Nuke numbering (1 = first frame of the file),
+    cut plus the handles the file has (auto), the cut only, or the whole file."""
+    n = int(clip.get("frames") or 0)
+    cut_in = int(clip["left"]) + 1
+    cut_out = cut_in + int(clip["duration"]) - 1
+    if mode == "full" and n:
+        return 1, n
+    if mode == "auto":
+        head = min(AUTO_HANDLES_MAX, cut_in - 1)
+        tail = min(AUTO_HANDLES_MAX, n - cut_out) if n else 0
+        return cut_in - head, cut_out + max(tail, 0)
+    return cut_in, cut_out
+
+
+def movie_piece_target(target, clip):
+    """A movie source is not copied whole: its piece goes to <folder>/<shot>_<track>.mov (ProRes Proxy)."""
+    name = "{}_{}.mov".format(clip.get("shot") or "shot", clip.get("track") or "track")
+    return os.path.join(os.path.dirname(target), name).replace("\\", "/")
+
+
 def split_tracks(text):
     return [t.strip() for t in re.split(r"[,;]", text or "") if t.strip()]
 
@@ -383,6 +422,11 @@ def plan(clips, settings, exists=os.path.exists):
                 problem = problem or "no file found on disk"
             rng = source_range(c, p.get("range", "cut"), 0) if c["media"] else None
             extra = {"range": rng}
+            if pid == "copy" and is_movie(c["media"]):
+                target = movie_piece_target(target, c)
+                extra = {"range": movie_range(c, p.get("range", "cut")), "piece": True}
+                if os.path.normcase(os.path.normpath(target)) == os.path.normcase(os.path.normpath(c["media"].pattern())):
+                    problem = problem or "already the rendered piece"
             if pid == "denoise":
                 tpl, prob2 = _target(p.get("template", ""), c)
                 extra["template"] = tpl
@@ -430,6 +474,18 @@ def read_source(c, settings, on, exists):
         p = preset(settings, "denoise")
         cands.append(("denoise", base, p))
     cands.append(("copy", c, preset(settings, "copy")))
+    if is_movie(media):
+        # long ref movie: the ProRes piece from EXR Copy, if it runs along or exists
+        p = preset(settings, "copy")
+        target, missing = fill_tokens(p["path"], context_for(c))
+        if not missing:
+            piece = movie_piece_target(target, c)
+            if (("copy" in on and track_matches(c["track"], p.get("tracks"))) or exists(piece)) \
+                    and os.path.normcase(os.path.normpath(piece)) != os.path.normcase(os.path.normpath(media.pattern())):
+                a, b = movie_range(c, p.get("range", "cut"))
+                return piece, (1, b - a + 1), a - 1
+        n = int(c.get("frames") or 0)
+        return media.pattern().replace("\\", "/"), ((1, n) if n else None), 0
     for pid, cc, p in cands:
         target, missing = fill_tokens(p["path"], context_for(cc))
         if missing:
@@ -438,7 +494,7 @@ def read_source(c, settings, on, exists):
         folder = os.path.dirname(target)
         if running:
             rng = source_range(c, p.get("range", "cut"), 0)
-            return target, rng
+            return target, rng, 0
         if exists(folder):
             found = [m for m in scan_dir(folder) if m.is_sequence]
             if found:
@@ -449,12 +505,12 @@ def read_source(c, settings, on, exists):
                 # im Hintergrund: dann den vollen Bereich nehmen statt halb kopierter Frames.
                 if want and want[0] <= m.first and m.last <= want[1]:
                     rng = tuple(want)
-                return filename_pattern(m), rng
+                return filename_pattern(m), rng, 0
     if media is None:
-        return None, None
+        return None, None, 0
     if media.is_sequence:
-        return filename_pattern(media), (media.first, media.last)
-    return media.pattern().replace("\\", "/"), None
+        return filename_pattern(media), (media.first, media.last), 0
+    return media.pattern().replace("\\", "/"), None, 0
 
 
 def filename_pattern(media):
@@ -535,8 +591,8 @@ def plan_nuke(clips, settings, on, exists):
         group.sort(key=lambda c: -c["track_index"])
         reads = []
         for c in group:
-            path, rng = read_source(c, settings, on, exists)
-            reads.append({"clip": c, "path": path, "range": rng})
+            path, rng, shift = read_source(c, settings, on, exists)
+            reads.append({"clip": c, "path": path, "range": rng, "shift": shift})
         tasks.append(Task(KIND_LABEL["nuke"], m, target, problem=problem, pid="nuke",
                           write=write, reads=reads, version=ver, exists=exists_already))
     return tasks
@@ -628,7 +684,9 @@ def nuke_script(task, settings, fps=24):
         x = x0 + 410 * i
         rfirst, rlast = r["range"] if r["range"] else (1, 1)
         # Bild der Quelle beim Schnitt-Anfang des Shots
-        src_in = (c["media"].first if c["media"] else rfirst) + int(c["left"]) + int(m["start"] - c["start"])
+        # movies count from frame 1 in Nuke; shift = frames the rendered piece drops at its head
+        base = c["media"].first if c["media"] and c["media"].is_sequence else 1
+        src_in = base + int(c["left"]) - int(r.get("shift") or 0) + int(m["start"] - c["start"])
         start_at = start - (src_in - rfirst)
         if c is m or master_tc is None:
             tc_frame = start_at
@@ -803,7 +861,33 @@ def render(job):
     nuke.execute(w, a, b)
 
 
-RUNNERS = {"denoise": lambda j: denoise(j), "shotsetup": lambda j: shotsetup(j), "render": lambda j: render(j)}
+def movpiece(job):
+    """Piece of a long movie (ref) as ProRes 422 Proxy, frame accurate, timecode kept, no color change."""
+    nuke.scriptClear()
+    r = nuke.nodes.Read(file=job["src"])
+    n = int(job["frames"])
+    # In -t mode a new Read does not know the length of a movie: set it, otherwise every frame is frame 1
+    for k, v in (("first", 1), ("last", n), ("origfirst", 1), ("origlast", n), ("origset", True), ("raw", True)):
+        r[k].setValue(v)
+    if job.get("fps"):
+        nuke.root()["fps"].setValue(job["fps"])
+    d = os.path.dirname(job["dst"])
+    if d and not os.path.isdir(d):
+        os.makedirs(d)
+    w = nuke.nodes.Write(file=job["dst"])
+    w["file_type"].setValue("mov")
+    w["mov64_codec"].setValue("appr")
+    w["mov_prores_codec_profile"].setValue("ProRes 4:2:2 Proxy 10-bit")
+    w["raw"].setValue(True)
+    if job.get("fps"):
+        w["mov64_fps"].setValue(job["fps"])
+    w.setInput(0, r)
+    print("    rendering %s %d-%d" % (job["dst"], job["first"], job["last"]))
+    nuke.execute(w, int(job["first"]), int(job["last"]))
+
+
+RUNNERS = {"denoise": lambda j: denoise(j), "shotsetup": lambda j: shotsetup(j), "render": lambda j: render(j),
+           "movpiece": lambda j: movpiece(j)}
 
 for job in cfg["jobs"]:
     print("")
@@ -869,9 +953,17 @@ def write_batch(tasks, settings, workdir):
     for t in tasks:
         if t.problem:
             continue
-        if t.extra.get("pid") in ("copy", "delivery"):
+        if t.extra.get("pid") in ("copy", "delivery") and not t.extra.get("piece"):
             ls, _n = copy_lines(t, t.kind)
             lines += ls
+    for t in tasks:
+        # movie source (long ref): render the piece as ProRes Proxy instead of copying the whole file
+        if t.problem or not t.extra.get("piece"):
+            continue
+        a, b = t.extra["range"]
+        jobs.append({"type": "movpiece", "label": "{} {}".format(t.clip["clip"], t.clip["track"]),
+                     "src": t.clip["media"].pattern().replace("\\", "/"), "dst": t.target, "first": a, "last": b,
+                     "frames": int(t.clip.get("frames") or b), "fps": float(t.clip.get("fps") or 0)})
     for t in tasks:
         if t.problem or t.extra.get("pid") != "denoise":
             continue
@@ -1009,7 +1101,8 @@ def collect_clips(session, settings, selected_only=None):
                 "shot": shot_for(clip, mdir, names),
                 "root": project_root(mdir, settings.get("projectroot") or ""),
                 "version": tok.group(0) if tok else None,
-                "resolution": _resolution(props), "start_tc": props.get("Start TC")}
+                "resolution": _resolution(props), "start_tc": props.get("Start TC"),
+                "frames": _int(props.get("Frames")), "fps": _float(props.get("FPS"))}
 
     def uid(item):
         try:
@@ -1161,7 +1254,8 @@ def execute(session, tasks, settings, launch=True):
     # Kopien und Nuke-Jobs zuerst starten: Sie laufen ausserhalb von Resolve weiter.
     workdir = tempfile.mkdtemp(prefix="vfx_export_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_"))
     bat, jobs = write_batch(tasks, settings, workdir)
-    n_copy = sum(1 for t in tasks if not t.problem and t.extra.get("pid") in ("copy", "delivery"))
+    n_copy = sum(1 for t in tasks if not t.problem and t.extra.get("pid") in ("copy", "delivery")
+                 and not t.extra.get("piece"))
     if bat:
         report.done.append("Background: {} copies, {} Nuke jobs ({})".format(n_copy, len(jobs), bat))
         if launch and os.name == "nt":

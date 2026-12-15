@@ -356,6 +356,37 @@ def main():
         else:
             os.environ["APPDATA"] = old
         shutil.rmtree(tmp2, ignore_errors=True)
+    # Long ref movie cut with Copy Cuts: EXR Copy renders the piece as ProRes Proxy, not the whole file
+    tmpm = tempfile.mkdtemp()
+    try:
+        long_mov = xw.Media(os.path.join(tmpm, "IN"), "ref_long", ".mov", filename="ref_long.mov")
+        rc = {"clip": "JPT_0001_010", "track": "REF", "track_index": 3, "shot": "JPT_0001_010", "media": long_mov,
+              "root": tmpm.replace("\\", "/"), "start": 86400, "end": 86450, "duration": 50, "left": 1000,
+              "frames": 5000, "fps": 25.0, "version": None, "resolution": (1920, 1080), "start_tc": None}
+        ms = xw.merge_settings({"version": 3})
+        xw.preset(ms, "copy")["on"] = True
+        xw.preset(ms, "copy")["tracks"] = "REF"
+        mt = xw.plan([rc], dict(ms, _all_clips=[rc]))
+        check(len(mt) == 1 and mt[0].extra.get("piece") and mt[0].target.endswith("FOOTAGE/JPT_0001_010_REF/JPT_0001_010_REF.mov")
+              and mt[0].extra["range"] == (953, 1098) and mt[0].problem is None,
+              "movie: piece target and range cut + 48 handles: " + str((mt[0].target, mt[0].extra["range"])))
+        bat, jobs = xw.write_batch(mt, ms, tmpm)
+        check([j["type"] for j in jobs] == ["movpiece"] and jobs[0]["first"] == 953 and jobs[0]["frames"] == 5000
+              and "robocopy" not in open(bat).read() and "ref_long.mov\" " not in open(bat).read(),
+              "movie: Nuke ProRes job instead of a copy")
+        path, rng, shift = xw.read_source(rc, ms, {"copy": xw.preset(ms, "copy")}, lambda p: False)
+        check(path == mt[0].target and rng == (1, 146) and shift == 952, "Nuke Read on the piece: " + str((rng, shift)))
+        nt = xw.Task("Nuke Script", rc, "x.nk", reads=[{"clip": rc, "path": path, "range": rng, "shift": shift}],
+                     write="o_####.exr", pid="nuke")
+        txt = xw.nuke_script(nt, ms, 25)
+        check(" frame 953" in txt.split("Read {")[1], "piece frame 49 (cut in) lands on 1001: start at 953")
+        rc2 = dict(rc, media=xw.Media(os.path.dirname(mt[0].target), "JPT_0001_010_REF", ".mov",
+                                     filename="JPT_0001_010_REF.mov"))
+        again = xw.plan([rc2], dict(ms, _all_clips=[rc2]))
+        check(again[0].problem and "already" in again[0].problem, "piece is not exported again onto itself")
+    finally:
+        shutil.rmtree(tmpm, ignore_errors=True)
+
     # Layers: <shot>_<anything> joins the shot if that shot exists
     cl = xw.unify_shots([{"shot": n} for n in ("JPT_0001_010", "JPT_0001_010_L1", "JPT_0001_010_smoke",
                                                   "JPT_0001_0100", "smoke_fire")])
