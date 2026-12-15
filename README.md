@@ -81,11 +81,15 @@ VFX Import names denoise and delivery clips `<clip>_denoise` / `<clip>_delivery`
 
 One window on top of the single tools (they all stay as they are, for single shots or steps by hand).
 
+0. **Settings at the top:** {projectroot} (empty = automatic, everything before `\SCENES\` in the clip path),
+   plate tracks (copied), denoise tracks, Neat template, script version, start frame. "Save for Project" stores them
+   (Run does too), VFX Export uses the same settings. Everything else (path templates, Write, HiddenOUT except,
+   ShotSetup, Nuke) stays in VFX Export, the defaults fit.
 1. **Scan:** lists every clip of the selection (otherwise the whole timeline) with shot, track, role
    (plate = on the Copy tracks, vfx = has a version, layer, denoise), format, cut, available handles
    (capped at 48) and warnings: file not found, frames missing, cut longer than the file, no handles,
    clip forms its own shot (name does not match), layer track not in the Copy tracks, VFX without plate, movie source.
-2. **Fix:** click a row, enter the new clip name (suggested `<shot>_<track>`), "Rename in timeline", the table rescans.
+2. **Fix:** every warning shows what to do when you click its row (! needs a look, i is only a note). Click a row, enter the new clip name (suggested `<shot>_<track>`), "Rename in timeline", the table rescans.
 3. **Run:** the checked steps (00 Copy plates, 01 Denoise, 02 Nuke scripts, 03 Render Nuke scripts) run as one chain in the
    background: copies first, then denoise, ShotSetup, render. The render takes the script version written in this run.
    Existing scripts are kept (and rendered) unless "overwrite existing Nuke scripts" is checked (backup `.bak_<date>`).

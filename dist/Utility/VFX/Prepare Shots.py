@@ -2948,6 +2948,36 @@ def clip_format(c):
     return (m.ext or "").lstrip(".").upper() or "?"
 
 
+# Every warning with what to do about it. level "warn" needs a look, "info" is only a note.
+WARNINGS = {
+    "root": ("warn", "project root unknown",
+             "Set {projectroot} above (the folder that contains SCENES), then Rescan."),
+    "missing_file": ("warn", "file not found",
+                     "Relink the clip in the media pool (right click > Relink Clips) or remove it from the timeline."),
+    "too_long": ("warn", "cut is longer than the file",
+                 "Trim the clip in the timeline to the frames the file has."),
+    "gaps": ("warn", "{n} frames missing in the cut (e.g. {f})",
+             "Get the missing frames (vendor, render). Copy and Nuke would show black frames there."),
+    "own_shot": ("warn", "own shot: name does not match another clip",
+                 "If it belongs to a shot: click the row, enter SHOT_TRACK as new name, Rename in timeline. "
+                 "If it really is its own shot: ignore."),
+    "no_plate": ("warn", "no plate for this shot on the plate tracks ({tracks})",
+                 "Put the plate of this shot on a plate track, or add its track to 'Plate tracks' above."),
+    "not_copied": ("info", "track not in plate tracks: not copied, Nuke reads the original",
+                   "Fine for elements that stay where they are. To copy it into the shot folder, add the track to "
+                   "'Plate tracks' above."),
+    "no_handles": ("info", "no handles {where}",
+                   "Only a note: the source has no extra frames there. Ask the vendor if you need handles."),
+    "movie": ("info", "movie: copy renders the piece as ProRes Proxy", "Only a note, nothing to do."),
+    "pieces": ("info", "{n} pieces, handled as one shot", "Only a note, nothing to do."),
+}
+
+
+def _warn(key, **kw):
+    level, text, fix = WARNINGS[key]
+    return {"key": key, "level": level, "text": text.format(**kw), "fix": fix}
+
+
 def scan(clips, settings):
     """Rows for the table: one per clip, sorted by shot and track (top first), with warnings."""
     copy_tracks = split_tracks(preset(settings, "copy").get("tracks"))
@@ -2962,30 +2992,32 @@ def scan(clips, settings):
             role = clip_role(c, settings)
             warn = []
             m = c.get("media")
+            if not c.get("root") and not settings.get("projectroot"):
+                warn.append(_warn("root"))
             if m is None:
-                warn.append("file not found")
+                warn.append(_warn("missing_file"))
             else:
                 if m.is_sequence:
                     a = m.first + int(c["left"])
                     b = a + int(c["duration"]) - 1
                     gaps = [f for f in m.missing if a <= f <= b]
                     if a < m.first or b > m.last:
-                        warn.append("cut is longer than the file")
+                        warn.append(_warn("too_long"))
                     if gaps:
-                        warn.append("{} frames missing in the cut (e.g. {})".format(len(gaps), gaps[0]))
-                elif is_movie(m) and role in ("plate", "layer"):
-                    warn.append("movie: copy renders the piece as ProRes Proxy")
+                        warn.append(_warn("gaps", n=len(gaps), f=gaps[0]))
+                elif is_movie(m) and role == "plate":
+                    warn.append(_warn("movie"))
                 h = available_handles(c)
                 if h is not None and role == "plate" and (h[0] == 0 or (h[1] is not None and h[1] == 0)):
-                    warn.append("no handles {}".format("at the head" if h[0] == 0 else "at the tail"))
+                    warn.append(_warn("no_handles", where="at the head" if h[0] == 0 else "at the tail"))
             if len(group) == 1 and role != "plate":
-                warn.append("own shot: name does not match another clip, rename it if it belongs to a shot")
+                warn.append(_warn("own_shot"))
             if role == "layer" and copy_tracks and not track_matches(c.get("track"), ",".join(copy_tracks)):
-                warn.append("track not in Copy tracks: not copied")
+                warn.append(_warn("not_copied"))
             if role == "vfx" and "plate" not in roles:
-                warn.append("no plate for this shot on the Copy tracks ({})".format(", ".join(copy_tracks) or "all"))
+                warn.append(_warn("no_plate", tracks=", ".join(copy_tracks) or "all"))
             if c.get("pieces", 1) > 1:
-                warn.append("{} pieces, handled as one shot".format(c["pieces"]))
+                warn.append(_warn("pieces", n=c["pieces"]))
             rows.append({"clip": c, "shot": shot, "role": role, "format": clip_format(c),
                          "cut": "{}-{}".format(int(c["left"]), int(c["left"]) + int(c["duration"]) - 1),
                          "handles": _handles_text(available_handles(c)), "warnings": warn})
@@ -3000,10 +3032,18 @@ def _handles_text(h):
     return "{} / {}".format(cap(head), cap(tail))
 
 
+def warn_count(row):
+    return sum(1 for w in row["warnings"] if w["level"] == "warn")
+
+
+def warnings_text(row):
+    return "; ".join(("! " if w["level"] == "warn" else "i ") + w["text"] for w in row["warnings"])
+
+
 def summary(rows):
     shots = sorted(set(r["shot"] for r in rows))
-    warn = sum(1 for r in rows if r["warnings"])
-    return "{} shots, {} clips, {} with warnings".format(len(shots), len(rows), warn)
+    warn = sum(1 for r in rows if warn_count(r))
+    return "{} shots, {} clips, {} need a look (!), i = only a note".format(len(shots), len(rows), warn)
 
 
 def suggested_name(row):
@@ -3048,6 +3088,13 @@ def plan_chain(clips, all_clips, settings, steps, overwrite=False, exists=os.pat
 # Window
 # --------------------------------------------------------------------------------------
 
+class _AsTask(object):
+    """pick_for_field wants tasks: it only looks at .clip (start folder of the dialog)."""
+
+    def __init__(self, clip):
+        self.clip = clip
+
+
 def show_prepare(g):
     resolve = get_resolve(g)
     session = ResolveSession(resolve)
@@ -3058,13 +3105,40 @@ def show_prepare(g):
 
     steps_ui = [ui.CheckBox({"ID": "step_" + pid, "Text": label, "Checked": pid in PREP_DEFAULT, "Weight": 0})
                 for pid, label in PREP_STEPS]
+    pick = lambda field: ui.Button({"ID": "Pick_" + field, "Text": "...", "Weight": 0, "MinimumSize": [30, 24],
+                                    "MaximumSize": [34, 28]})
+    small = lambda: {"Weight": 0, "MinimumSize": [110, 24], "MaximumSize": [140, 24]}
     win_ = disp.AddWindow({"ID": "VFXPrepareWin", "WindowTitle": "VFX Prepare Shots",
-                           "Geometry": [140, 100, 1420, 760]}, [ui.VGroup([
+                           "Geometry": [140, 100, 1420, 800]}, [ui.VGroup([
         ui.HGroup({"Weight": 0}, [
-            ui.Label({"ID": "Scope", "Text": "", "Weight": 1}),
-            ui.Label({"Text": "Settings: " + ("this project" if source == "projekt" else "default")
-                      + " (paths, tracks and versions from VFX Export)", "Weight": 0}),
+            ui.Label({"Text": "{projectroot}", "Weight": 0}),
+            ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
+                         "PlaceholderText": "automatic: everything before \\SCENES\\ in the clip path"}),
+            pick("projectroot"),
+            ui.Label({"Text": "Plate tracks", "Weight": 0}),
+            ui.LineEdit(dict(small(), ID="tracks_copy", Text=preset(settings, "copy").get("tracks", ""),
+                             ToolTip="Tracks that are copied into the shot folders (00 EXR Copy)")),
+            ui.Label({"Text": "Denoise tracks", "Weight": 0}),
+            ui.LineEdit(dict(small(), ID="tracks_denoise", Text=preset(settings, "denoise").get("tracks", ""))),
+            ui.Label({"Text": "Script version", "Weight": 0}),
+            ui.LineEdit({"ID": "nkversion", "Text": preset(settings, "nuke").get("nkversion", "v01"), "Weight": 0,
+                         "MinimumSize": [70, 24], "MaximumSize": [70, 24]}),
+            ui.Label({"Text": "Start frame", "Weight": 0}),
+            ui.LineEdit({"ID": "start_frame", "Text": str(settings.get("start_frame", 1001)), "Weight": 0,
+                         "MinimumSize": [70, 24], "MaximumSize": [70, 24]})]),
+        ui.HGroup({"Weight": 0}, [
+            ui.Label({"Text": "Neat template", "Weight": 0}),
+            ui.LineEdit({"ID": "template_denoise", "Text": preset(settings, "denoise").get("template", ""),
+                         "Weight": 1}),
+            pick("template_denoise"),
+            ui.Label({"ID": "Source", "Text": "", "Weight": 0}),
+            ui.Button({"ID": "BtnSave", "Text": "Save for Project", "Weight": 0,
+                       "ToolTip": "Save these settings for this Resolve project (also used by VFX Export)"}),
             ui.Button({"ID": "BtnRescan", "Text": "Rescan", "Weight": 0})]),
+        ui.Label({"Weight": 0, "WordWrap": True, "Text":
+                  "Paths, HiddenOUT, Nuke and the rest come from VFX Export. Run also saves these settings "
+                  "for the project."}),
+        ui.Label({"ID": "Scope", "Text": "", "Weight": 0}),
         ui.Tree({"ID": "Table", "Weight": 1, "AlternatingRowColors": True, "RootIsDecorated": False}),
         ui.HGroup({"Weight": 0}, [
             ui.Label({"Text": "Selected clip", "Weight": 0}),
@@ -3074,6 +3148,8 @@ def show_prepare(g):
                          "PlaceholderText": "<shot>_<track>, e.g. JPT_0001_010_L1"}),
             ui.Button({"ID": "BtnRename", "Text": "Rename in timeline", "Weight": 0,
                        "ToolTip": "Renames the clip in the timeline (all its pieces). The file stays unchanged."})]),
+        ui.Label({"ID": "Fix", "Text": "Click a row to see what to do about its warnings.", "Weight": 0,
+                  "WordWrap": True, "MinimumSize": [100, 40]}),
         ui.HGroup({"Weight": 0}, steps_ui + [
             ui.CheckBox({"ID": "overwrite", "Text": "overwrite existing Nuke scripts (backup .bak)",
                          "Checked": False, "Weight": 0}),
@@ -3092,16 +3168,38 @@ def show_prepare(g):
     tree.ColumnCount = len(COLUMNS)
     for i, (_c, wdt) in enumerate(COLUMNS):
         tree.ColumnWidth[i] = wdt
-    state = {"rows": [], "clips": [], "all": [], "scope": "", "sel": None, "action": None}
+    state = {"rows": [], "clips": [], "all": [], "scope": "", "sel": None, "action": None, "source": source}
+
+    def read_fields():
+        settings["projectroot"] = items["projectroot"].Text.strip()
+        preset(settings, "copy")["tracks"] = items["tracks_copy"].Text.strip()
+        preset(settings, "denoise")["tracks"] = items["tracks_denoise"].Text.strip()
+        preset(settings, "denoise")["template"] = items["template_denoise"].Text.strip()
+        preset(settings, "nuke")["nkversion"] = items["nkversion"].Text.strip() or "v01"
+        try:
+            settings["start_frame"] = int(items["start_frame"].Text.strip())
+        except ValueError:
+            items["start_frame"].Text = str(settings.get("start_frame", 1001))
+
+    def show_source():
+        items["Source"].Text = "Settings: " + ("this project" if state["source"] == "projekt" else "default")
+
+    def save_project():
+        read_fields()
+        path = save_settings(settings, project_settings_path(session.project))
+        state["source"] = "projekt"
+        show_source()
+        return path
 
     def rescan():
+        read_fields()
         clips, all_clips, scope = collect_clips(session, settings)
         state.update(clips=clips, all=all_clips, scope=scope, rows=scan(clips, settings), sel=None)
         tree.Clear()
         for i, r in enumerate(state["rows"]):
             it = tree.NewItem()
             vals = [str(i + 1), r["shot"], r["clip"].get("track") or "", r["role"], r["clip"].get("clip") or "",
-                    r["format"], r["cut"], r["handles"], "; ".join(r["warnings"])]
+                    r["format"], r["cut"], r["handles"], warnings_text(r)]
             for k, v in enumerate(vals):
                 it.Text[k] = v
             tree.AddTopLevelItem(it)
@@ -3119,6 +3217,8 @@ def show_prepare(g):
             state["sel"] = idx
             items["SelClip"].Text = r["clip"].get("clip") or ""
             items["NewName"].Text = suggested_name(r)
+            items["Fix"].Text = "\n".join("{}: {}".format(w["text"], w["fix"]) for w in r["warnings"]) or \
+                "No warnings for this clip."
 
     def act(name):
         def handler(ev=None):
@@ -3128,12 +3228,16 @@ def show_prepare(g):
 
     win_.On.Table.ItemClicked = on_click
     win_.On.BtnRescan.Clicked = act("rescan")
+    win_.On.BtnSave.Clicked = act("save")
+    win_.On.Pick_projectroot.Clicked = act("pick:projectroot")
+    win_.On.Pick_template_denoise.Clicked = act("pick:template_denoise")
     win_.On.BtnRename.Clicked = act("rename")
     win_.On.BtnRun.Clicked = act("run")
     win_.On.BtnImport.Clicked = act("import")
     win_.On.BtnClose.Clicked = act("close")
     win_.On.VFXPrepareWin.Close = act("close")
 
+    show_source()
     rescan()
     win_.Show()
     while True:
@@ -3142,6 +3246,18 @@ def show_prepare(g):
         action = state["action"] or "close"
         if action == "rescan":
             rescan()
+            continue
+        if action == "save":
+            items["Status"].Text = "Saved for project: " + save_project()
+            rescan()
+            continue
+        if action.startswith("pick:"):
+            field = action[5:]
+            new = pick_for_field(fu, field, items[field].Text.strip(), items["projectroot"].Text.strip(),
+                                 [_AsTask(c) for c in state["clips"][:1]])
+            if new:
+                items[field].Text = new
+                rescan()
             continue
         if action == "rename":
             idx = state["sel"]
@@ -3166,6 +3282,8 @@ def show_prepare(g):
                 items["Status"].Text = "Check at least one step."
                 continue
             overwrite = bool(items["overwrite"].Checked)
+            save_project()
+            rescan()
             win_.Hide()
             s2, tasks = plan_chain(state["clips"], state["all"], settings, steps, overwrite)
             report = execute(session, tasks, s2)

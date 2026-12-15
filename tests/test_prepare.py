@@ -56,12 +56,16 @@ def main():
               and by["JPT_0016_010_L1"]["role"] == "layer", "roles plate, vfx, layer")
         check(by["JPT_0016_010_BG"]["handles"] == "15 / 15" and not by["JPT_0016_010_BG"]["warnings"],
               "plate: 15 handles each side, no warning: " + str(by["JPT_0016_010_BG"]))
-        check(any("not copied" in w for w in by["JPT_0016_010_L1"]["warnings"]), "layer not on Copy tracks: warned")
-        check(any("own shot" in w for w in by["smoke_fire_01"]["warnings"]), "stray element: own shot warned")
-        check(any("frames missing" in w for w in by["JPT_0020_010_BG"]["warnings"])
-              and any("no handles" in w for w in by["JPT_0020_010_BG"]["warnings"]), "missing frame and no handles")
+        check(any("not copied" in w["text"] and w["level"] == "info" for w in by["JPT_0016_010_L1"]["warnings"]), "layer not on Copy tracks: warned")
+        check(any("own shot" in w["text"] and "Rename" in w["fix"] for w in by["smoke_fire_01"]["warnings"]), "stray element: own shot warned")
+        check(any("frames missing" in w["text"] for w in by["JPT_0020_010_BG"]["warnings"])
+              and any("no handles" in w["text"] for w in by["JPT_0020_010_BG"]["warnings"]), "missing frame and no handles")
         check(pr.suggested_name(by["smoke_fire_01"]) == "smoke_fire_01_Layer 1", "suggested name <shot>_<track>")
-        check(pr.summary(rows) == "3 shots, 5 clips, 3 with warnings", "summary: " + pr.summary(rows))
+        check(pr.summary(rows).startswith("3 shots, 5 clips, 2 need a look"), "summary: " + pr.summary(rows))
+        noroot = [dict(c, root=None) for c in clips[:1]]
+        check(any(w["key"] == "root" for w in pr.scan(noroot, xw.merge_settings({}))[0]["warnings"]),
+              "project root unknown: warned with fix")
+        check(all(len(v) == 3 and v[2] for v in pr.WARNINGS.values()), "every warning has a fix text")
 
         # Run chain: copy + nuke + render in one go, render takes the version just written
         xw.preset(settings, "nuke")["nkversion"] = "v00"
