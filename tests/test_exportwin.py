@@ -167,6 +167,15 @@ def main():
         tasks2 = xw.plan(clips, dict(settings, _all_clips=all_clips))
         nk2 = next(t for t in tasks2 if t.extra["pid"] == "nuke")
         check(nk2.problem and "nicht ueberschrieben" in nk2.problem, "vorhandene .nk wird nicht ueberschrieben")
+        check([t.target for t in xw.existing_nuke_tasks(tasks2)] == [nk2.target], "vorhandene .nk fuer die Rueckfrage gelistet")
+        with open(nk2.target, "w") as fh:
+            fh.write("ALT")
+        baks = xw.allow_overwrite(tasks2, stamp="20261215_120000")
+        check(baks == [nk2.target + ".bak_20261215_120000"] and open(baks[0]).read() == "ALT", "Sicherung .bak_<Datum> angelegt")
+        check(nk2.problem is None and nk2.extra.get("overwrite"), "nach Bestaetigung freigegeben")
+        rep2 = xw.execute(session, tasks2, dict(settings, _all_clips=all_clips), launch=False)
+        check(open(nk2.target).read() != "ALT" and any("(ueberschrieben)" in d for d in rep2.done), ".nk neu geschrieben")
+        os.remove(baks[0])
 
         # Auswahl + Spurfilter
         tl.selected = [i_vfx]

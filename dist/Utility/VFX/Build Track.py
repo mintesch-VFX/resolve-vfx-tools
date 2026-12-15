@@ -829,6 +829,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import tempfile
 
 
@@ -1263,8 +1264,10 @@ def plan_nuke(clips, settings, on, exists):
         target, problem = _target(p["path"], m, ver)
         write, prob2 = _target(p.get("write", ""), m, ver)
         problem = problem or prob2
+        exists_already = False
         if not problem and exists(target):
             problem = "existiert schon, wird nicht ueberschrieben: " + target
+            exists_already = True
         group = [c for c in allclips if c["shot"] == m["shot"] and _overlaps(c, m)]
         if m not in group:
             group.append(m)
@@ -1274,7 +1277,7 @@ def plan_nuke(clips, settings, on, exists):
             path, rng = read_source(c, settings, on, exists)
             reads.append({"clip": c, "path": path, "range": rng})
         tasks.append(Task(KIND_LABEL["nuke"], m, target, problem=problem, pid="nuke",
-                          write=write, reads=reads, version=ver))
+                          write=write, reads=reads, version=ver, exists=exists_already))
     return tasks
 
 
@@ -1801,6 +1804,55 @@ def run_thumbs(tasks, settings, report):
             report.errors.append("Thumbnail {}: {}".format(t.clip["clip"], res.get("error") or "fehlgeschlagen"))
 
 
+def existing_nuke_tasks(tasks):
+    return [t for t in tasks if t.extra.get("pid") == "nuke" and t.extra.get("exists")]
+
+
+def allow_overwrite(tasks, stamp=None):
+    """Vorhandene .nk zum Ueberschreiben freigeben: vorher Sicherung <name>.nk.bak_<Datum_Zeit>."""
+    stamp = stamp or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    backups = []
+    for t in existing_nuke_tasks(tasks):
+        src = win(t.target)
+        bak = "{}.bak_{}".format(src, stamp)
+        shutil.copy2(src, bak)
+        backups.append(bak)
+        t.problem = None
+        t.extra["overwrite"] = True
+    return backups
+
+
+def ask_overwrite(g, fu, paths):
+    """Rueckfrage nach dem Schliessen des Fensters (nie im Handler). True = ueberschreiben."""
+    ui = fu.UIManager
+    disp = g["bmd"].UIDispatcher(ui)
+    text = ("{} Nuke-Skript(e) gibt es schon:\n\n{}\n\nUeberschreiben? Vorher wird von jedem eine Sicherung "
+            ".bak_<Datum> daneben angelegt. Ueberspringen laesst sie unveraendert.").format(
+                len(paths), "\n".join(paths))
+    win_ = disp.AddWindow({"ID": "VFXOverwriteWin", "WindowTitle": "Nuke-Skripte vorhanden",
+                           "Geometry": [300, 200, 760, 380]},
+                          [ui.VGroup([ui.TextEdit({"ID": "Body", "Text": text, "ReadOnly": True}),
+                                      ui.HGroup({"Weight": 0}, [ui.HGap(0, 1),
+                                                                ui.Button({"ID": "Yes", "Text": "Ueberschreiben"}),
+                                                                ui.Button({"ID": "No", "Text": "Ueberspringen"})])])])
+    answer = {"yes": False}
+
+    def yes(ev):
+        answer["yes"] = True
+        disp.ExitLoop()
+
+    def no(ev):
+        disp.ExitLoop()
+
+    win_.On.Yes.Clicked = yes
+    win_.On.No.Clicked = no
+    win_.On.VFXOverwriteWin.Close = no
+    win_.Show()
+    disp.RunLoop()
+    win_.Hide()
+    return answer["yes"]
+
+
 def run_nuke_scripts(session, tasks, settings, report):
     fps = 24
     try:
@@ -1815,7 +1867,7 @@ def run_nuke_scripts(session, tasks, settings, report):
             os.makedirs(folder)
         with open(win(t.target), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(nuke_script(t, settings, fps))
-        report.done.append("Nuke-Skript {}".format(t.target))
+        report.done.append("Nuke-Skript {}{}".format(t.target, " (ueberschrieben)" if t.extra.get("overwrite") else ""))
 
 
 def execute(session, tasks, settings, launch=True):
@@ -2227,8 +2279,14 @@ def show_window(g):
         return
     s = state["settings"]
     clips, all_clips, scope = collect_clips(session, s)
+    backups = []
+    existing = existing_nuke_tasks(state["tasks"])
+    if existing and ask_overwrite(g, fu, [t.target for t in existing]):
+        backups = allow_overwrite(state["tasks"])
     report = execute(session, state["tasks"], dict(s, _all_clips=all_clips))
     report.info.append("Auswahl: {}\n".format(scope))
+    if backups:
+        report.info.append("Sicherungen der alten Skripte: {} (.bak_...)\n".format(len(backups)))
     show_popup(g, "VFX Export", report.text())
 
 
