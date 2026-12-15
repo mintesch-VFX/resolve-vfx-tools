@@ -5,19 +5,21 @@ Gebaut gegen die Scripting-Doku deiner installierten Version (Resolve 21.1.2).
 
 ## Menüeinträge (Workspace > Scripts)
 
+Direkt im Menü steht nur **VFX Panel**, alle anderen Skripte liegen im Untermenü **VFX**.
+
 | Skript | Wirkt auf |
 |---|---|
 | **VFX Panel** | schwebendes Fenster am rechten Rand mit Buttons für alle Tools (siehe unten) |
-| VFX Version Up | markierte Clips, sonst Clip unter dem Playhead |
-| VFX Version Down | markierte Clips, sonst Clip unter dem Playhead |
-| VFX Version Latest | markierte Clips, sonst Clip unter dem Playhead |
-| VFX Version Latest (ganze Timeline) | alle Videospuren |
-| VFX Version Status (ganze Timeline) | zeigt nur an, welche Clips veraltet sind, ändert nichts |
-| **VFX Export** | Fenster mit allen Exporten, Pfade mit Tokens änderbar (siehe unten) |
-| **VFX Build Track** | legt Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf `<Spur>_copy`/`_denoise` über das Original |
-| **VFX Copy Cuts** | Schnitte einer Spur auf ein langes Referenz-File übertragen (wie Copy Cuts in Nuke Studio) |
-| VFX Export Review MOVs | markierte Clips, sonst alle VFX-Clips der Timeline |
-| VFX Export EXR Delivery | markierte Clips, sonst alle VFX-Clips der Timeline |
+| VFX > Version Up / Down / Latest | markierte Clips, sonst Clip unter dem Playhead |
+| VFX > Version Latest (ganze Timeline) | alle Videospuren |
+| VFX > Version Status (ganze Timeline) | zeigt nur an, welche Clips veraltet sind, ändert nichts |
+| VFX > Wipe an-aus, Clipnamen (ganze Timeline) | siehe unten |
+| VFX > **Export** | Fenster mit allen Exporten, Pfade mit Tokens änderbar (siehe unten) |
+| VFX > **Build Track** | legt Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf `<Spur>_copy`/`_denoise` über das Original |
+| VFX > **Copy Cuts** | Schnitte einer Spur auf ein langes Referenz-File übertragen (wie Copy Cuts in Nuke Studio) |
+| VFX > Farbe Setup / anzeigen / als Standard speichern | siehe Farbmanagement |
+
+Die früheren Einzelskripte „Export Review MOVs“ und „Export EXR Delivery“ sind entfallen, beides steckt im Fenster Export.
 
 Mehrere Clips auf einmal: Clips in der Timeline markieren (z.B. ganze Spur), dann Up, Down oder Latest.
 
@@ -139,8 +141,9 @@ Plates, die nicht ACES2065-1 sind (z.B. ARRI LogC4), bekommen ihren Input Transf
 
 ## Installation
 
-`install.bat` doppelklicken. Kopiert die Skripte nach
-`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility`.
+`install.bat` doppelklicken. Kopiert das VFX Panel nach
+`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility` und alle anderen Skripte
+in den Unterordner `Utility\VFX` (alte Einzeldateien direkt in Utility werden entfernt).
 Sie erscheinen dann auf allen Pages unter Workspace > Scripts.
 
 ## Tastenkürzel

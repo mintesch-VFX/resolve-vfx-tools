@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# VFX Wipe an-aus
+# Wipe an-aus
 # Wirkt auf: markierte Clips, sonst alle VFX-Clips: rechte Haelfte weg, darunter die Plate
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """

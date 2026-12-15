@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# VFX Build Track
+# Build Track
 # Wirkt auf: Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf <Spur>_copy/_denoise ueber das Original
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# VFX Farbe anzeigen
+# Farbe anzeigen
 # Wirkt auf: zeigt die Farbeinstellungen des aktuellen Projekts, aendert nichts
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """

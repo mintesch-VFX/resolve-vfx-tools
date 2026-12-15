@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# VFX Copy Cuts
+# Copy Cuts
 # Wirkt auf: Schnitte einer Spur auf ein langes Referenz-File uebertragen, neue Spur
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """

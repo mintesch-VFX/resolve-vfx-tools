@@ -62,11 +62,11 @@ PANEL_GROUPS = [
 # Aktion -> installiertes Menue-Skript. Das Panel fuehrt bei jedem Klick die Datei frisch aus,
 # damit ein Update der Skripte sofort greift, ohne das Panel neu zu oeffnen.
 ACTION_SCRIPTS = {
-    "up": "VFX Version Up.py", "down": "VFX Version Down.py", "latest": "VFX Version Latest.py",
-    "latest_all": "VFX Version Latest (ganze Timeline).py", "status_all": "VFX Version Status (ganze Timeline).py",
-    "wipe": "VFX Wipe an-aus.py", "names": "VFX Clipnamen (ganze Timeline).py", "export": "VFX Export.py",
-    "copycuts": "VFX Copy Cuts.py", "build_track": "VFX Build Track.py", "color_apply": "VFX Farbe Setup.py", "color_show": "VFX Farbe anzeigen.py",
-    "color_save": "VFX Farbe als Standard speichern.py",
+    "up": "VFX/Version Up.py", "down": "VFX/Version Down.py", "latest": "VFX/Version Latest.py",
+    "latest_all": "VFX/Version Latest (ganze Timeline).py", "status_all": "VFX/Version Status (ganze Timeline).py",
+    "wipe": "VFX/Wipe an-aus.py", "names": "VFX/Clipnamen (ganze Timeline).py", "export": "VFX/Export.py",
+    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Build Track.py", "color_apply": "VFX/Farbe Setup.py",
+    "color_show": "VFX/Farbe anzeigen.py", "color_save": "VFX/Farbe als Standard speichern.py",
 }
 HOST_GLOBALS = ("resolve", "fusion", "fu", "bmd", "app", "comp", "composition", "__builtins__")
 
@@ -81,7 +81,7 @@ def script_dir(g):
 
 def run_installed(g, bid, fallback):
     """Installiertes Skript frisch ausfuehren, sonst die eingebaute Fassung."""
-    path = os.path.join(script_dir(g), ACTION_SCRIPTS.get(bid, ""))
+    path = os.path.join(script_dir(g), *ACTION_SCRIPTS.get(bid, "").split("/"))
     if not ACTION_SCRIPTS.get(bid) or not os.path.isfile(path):
         return fallback(g)
     with open(path, "r", encoding="utf-8") as fh:

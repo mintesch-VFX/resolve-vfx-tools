@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-# VFX Export EXR Delivery
-# Wirkt auf: markierte Clips, sonst alle VFX-Clips der Timeline
+# Farbe als Standard speichern
+# Wirkt auf: speichert die Farbeinstellungen des aktuellen Projekts als Standard
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """
 VFX Versions fuer DaVinci Resolve Studio (getestet gegen API-Doku 21.1.2)
@@ -807,235 +807,141 @@ def _safe_name(item):
         return "?"
 
 """
-Export-Teil: Review-MOVs pro Clip rendern und EXR-Shots als Kopie in einen Output-Ordner legen.
-Nachgebaut nach Mins Nuke-Studio-Presets:
-  03_MOV_previews_H264 / 08_MOV_previews_for_EDIT -> {projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-review/{clip}.mov
-  04_EXR_delivery                                -> {projectroot}/OUT/{DD}-{MM}-{YYYY}_delivery/{clip}/{filename}
+Farbmanagement fuer VFX-Projekte, passend zu Mins Nuke-Studio-Setup:
+  OCIO ACES 2.0, VFX-EXRs als ACES2065-1 (AP0 linear), Review in Rec.709 "ACES 2.0 - SDR 100 nits".
+In Resolve heisst das: Color Science ACEScct, ACES 2.0, Input Transform "No Input Transform"
+(= Material ist bereits ACES2065-1), Output Transform Rec.709 SDR 100 nits.
+
+Die genauen Namen der Transforms unterscheiden sich je nach Resolve-Version. Deshalb werden
+mehrere Schreibweisen probiert und das Ergebnis jeweils zurueckgelesen. Wer seine Einstellung
+einmal von Hand im Projekt gesetzt hat, speichert sie mit "VFX Farbe als Standard speichern";
+"VFX Farbe Setup" nimmt dann genau diese Werte.
 """
-import datetime
+import json
 import os
-import subprocess
-import tempfile
 
 
-# --------------------------------------------------------------------------------------
-# Einstellungen Export
-# --------------------------------------------------------------------------------------
+# Color Science wird NICHT per Skript umgestellt: Der Wechsel per SetSettings hat Resolve 21.1
+# im Test abstuerzen lassen. Das Skript arbeitet nur in Projekten, die schon auf ACEScct/ACEScc stehen.
+ACES_MODES = ("acescct", "acescc")
+NEVER_SET = ("colorScienceMode",)
 
-# Projektwurzel. Leer = automatisch: alles vor \SCENES\ im Pfad des Clips
-# (X:\Constantin\JACKPOT\SCENES\... -> X:\Constantin\JACKPOT)
-PROJECT_ROOT = ""
-SCENES_FOLDER = "SCENES"
+COLOR_TARGET = [
+    ("acesVersion", ["aces_2.0", "aces_2", "ACES 2.0", "2.0"]),
+    ("colorAcesIDT", ["No Input Transform", "ACES2065-1", "None"]),
+    ("colorAcesODT", ["Rec.709 BT.1886", "Rec.709 (ACES 2.0 SDR 100 nits)", "Rec.709 - SDR 100 nits", "Rec.709 100 nits",
+                      "Rec.709 (D65)", "Rec.709", "Rec.1886 Rec.709 - Display"]),
+]
 
-DATE_FORMAT = "%d-%m-%Y"
-REVIEW_DIR = os.path.join("{root}", "OUT", "{date}_VFX-review")
-DELIVERY_DIR = os.path.join("{root}", "OUT", "{date}_delivery", "{clip}")
-
-# Review-MOV: Name eines Render-Presets aus dem Deliver-Page (leer = Einstellungen darunter)
-REVIEW_PRESET = ""
-REVIEW_FORMAT = "mov"
-# Codec wird ueber diese Suchbegriffe in Resolves Codecliste gefunden.
-# H.264 wie 03_MOV_previews_H264. Fuer DNxHD wie 08_MOV_previews_for_EDIT: ("DNxHD 220x", "DNxHD 220")
-REVIEW_CODEC_MATCH = ("H.264", "H264")
-REVIEW_WIDTH = 1920
-REVIEW_HEIGHT = 1080
-REVIEW_QUALITY = "High"
-# Jobs nur in die Render Queue stellen (False) oder gleich rendern (True)
-AUTO_START_RENDER = False
-
-# EXR-Kopie: "full" = ganze Sequenz wie 04_EXR_delivery, "cut" = nur Schnittbereich plus Handles
-DELIVERY_MODE = "full"
-DELIVERY_HANDLES = 8
+# Diese Schluessel werden beim Speichern als Standard mitgenommen
+COLOR_KEYS = [
+    "colorScienceMode", "acesVersion", "isAutoColorManage", "rcmPresetMode", "separateColorSpaceAndGamma",
+    "colorAcesIDT", "colorAcesODT", "colorAcesGamutCompressType", "colorAcesNodeLUTProcessingSpace",
+    "colorSpaceInput", "colorSpaceInputGamma", "colorSpaceTimeline", "colorSpaceTimelineGamma",
+    "colorSpaceOutput", "colorSpaceOutputGamma", "colorSpaceOutputToneMapping", "inputDRT", "outputDRT",
+    "timelineWorkingLuminanceMode", "timelineWorkingLuminance", "colorSpaceOutputGamutMapping",
+    "imageResizingGamma", "graphicsWhiteLevel", "useCATransform", "useColorSpaceAwareGradingTools",
+]
 
 
-# --------------------------------------------------------------------------------------
-# Hilfsfunktionen (ohne Resolve, testbar)
-# --------------------------------------------------------------------------------------
-
-def project_root_for(media_dir):
-    if PROJECT_ROOT:
-        return PROJECT_ROOT
-    parts = os.path.normpath(media_dir).split(os.sep)
-    low = [p.lower() for p in parts]
-    if SCENES_FOLDER.lower() in low:
-        idx = len(low) - 1 - low[::-1].index(SCENES_FOLDER.lower())
-        root = os.sep.join(parts[:idx])
-        if len(parts[0]) == 2 and parts[0].endswith(":") and idx == 1:
-            root += os.sep
-        return root
-    return None
+def standard_file():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "Blackmagic Design", "DaVinci Resolve", "Support", "vfx_color_standard.json")
 
 
-def clip_name_for(media):
-    """{clip} wie in Nuke Studio."""
-    return display_name(media)
-
-
-def fill(template, root, clip, today=None):
-    today = today or datetime.date.today()
-    return template.format(root=root, clip=clip, date=today.strftime(DATE_FORMAT))
-
-
-def copy_commands(media, dest, mode="full", left=0, duration=0, handles=0):
-    """Zeilen einer Windows-Batchdatei, die die Media nach dest kopieren."""
-    lines = ['if not exist "{0}" mkdir "{0}"'.format(dest)]
-    if not media.is_sequence:
-        lines.append('robocopy "{}" "{}" "{}" /NJH /NDL /NP /R:1 /W:1'.format(media.dir, dest, media.filename))
-        return lines, 1
-    if mode == "full":
-        mask = media.prefix + "*" + media.ext
-        lines.append('robocopy "{}" "{}" "{}" /NJH /NDL /NP /MT:8 /R:1 /W:1'.format(media.dir, dest, mask))
-        return lines, len(media.frames)
-    first = max(media.first, media.first + int(left) - handles)
-    last = min(media.last, media.first + int(left) + int(duration) - 1 + handles)
-    have = set(media.frames)
-    n = 0
-    for f in range(first, last + 1):
-        if f in have:
-            lines.append('copy /Y "{}" "{}" >nul'.format(media.frame_path(f), dest))
-            n += 1
-    return lines, n
-
-
-# --------------------------------------------------------------------------------------
-# Resolve-Teil
-# --------------------------------------------------------------------------------------
-
-def _export_items(session):
-    """Markierte Videoclips, sonst alle versionierten VFX-Clips der Timeline."""
-    return session.vfx_items()
-
-
-def _sorted(items):
-    def key(i):
-        try:
-            return float(i.GetStart())
-        except Exception:
-            return 0.0
-    return sorted(items, key=key)
-
-
-def _pick_codec(project):
-    codecs = project.GetRenderCodecs(REVIEW_FORMAT) or {}
-    for desc, name in codecs.items():
-        hay = (desc + " " + name).lower()
-        if any(m.lower() in hay for m in REVIEW_CODEC_MATCH):
-            return name
-    raise RuntimeError("Codec {} nicht gefunden. Verfuegbar: {}".format(
-        "/".join(REVIEW_CODEC_MATCH), ", ".join(sorted(codecs))))
-
-
-def render_reviews(session, report):
-    project = session.project
-    items, scope = _export_items(session)
-    report.headings = ("In die Render Queue gestellt" if not AUTO_START_RENDER else "Gerendert", "Uebersprungen")
-    if not items:
-        return
-    codec = None
-    if not REVIEW_PRESET:
-        codec = _pick_codec(project)
-    used = {}
-    job_ids = []
-    for item in _sorted(items):
-        mpi = session.current_mpi(item)
-        media = session._media_of_item(mpi) if mpi else None
-        clip = clip_name_for(media) if media else item.GetName()
-        root = project_root_for(media.dir) if media else (PROJECT_ROOT or None)
-        if not root:
-            report.skipped.append("{}: Projektwurzel nicht gefunden (kein \\{}\\ im Pfad, PROJECT_ROOT setzen)".format(
-                clip, SCENES_FOLDER))
-            continue
-        used[clip] = used.get(clip, 0) + 1
-        name = clip if used[clip] == 1 else "{}_{}".format(clip, used[clip])
-        target = fill(REVIEW_DIR, root, clip)
-        if not os.path.isdir(target):
-            os.makedirs(target)
-        if REVIEW_PRESET:
-            if not project.LoadRenderPreset(REVIEW_PRESET):
-                raise RuntimeError("Render-Preset '{}' nicht gefunden".format(REVIEW_PRESET))
-        project.SetCurrentRenderMode(1)
-        settings = {"SelectAllFrames": False,
-                    "MarkIn": int(item.GetStart()),
-                    "MarkOut": int(item.GetStart()) + int(round(item.GetDuration())) - 1,
-                    "TargetDir": target, "CustomName": name,
-                    "ExportVideo": True, "ExportAudio": False}
-        if not REVIEW_PRESET:
-            project.SetCurrentRenderFormatAndCodec(REVIEW_FORMAT, codec)
-            settings.update({"FormatWidth": REVIEW_WIDTH, "FormatHeight": REVIEW_HEIGHT,
-                             "VideoQuality": REVIEW_QUALITY})
-        if not project.SetRenderSettings(settings):
-            report.errors.append("{}: Render-Einstellungen abgelehnt".format(name))
-            continue
-        job = project.AddRenderJob()
-        if not job:
-            report.errors.append("{}: Render-Job nicht angelegt".format(name))
-            continue
-        job_ids.append(job)
-        report.done.append("{}.{} -> {}".format(name, REVIEW_FORMAT, target))
-    report.info.append("Auswahl: {}\n".format(scope))
-    if job_ids and AUTO_START_RENDER:
-        project.StartRendering(job_ids)
-
-
-def copy_delivery(session, report, launch=True):
-    items, scope = _export_items(session)
-    report.headings = ("Kopie gestartet", "Uebersprungen")
-    lines = ["@echo off", "chcp 65001 >nul", "echo VFX Delivery Kopie", "echo."]
-    seen = set()
-    for item in _sorted(items):
-        mpi = session.current_mpi(item)
-        media = session._media_of_item(mpi) if mpi else None
-        if media is None:
-            report.skipped.append("{}: keine Datei auf der Platte gefunden".format(item.GetName()))
-            continue
-        root = project_root_for(media.dir)
-        clip = clip_name_for(media)
-        if not root:
-            report.skipped.append("{}: Projektwurzel nicht gefunden (PROJECT_ROOT setzen)".format(clip))
-            continue
-        dest = fill(DELIVERY_DIR, root, clip)
-        key = (media.key(), dest, DELIVERY_MODE)
-        if key in seen:
-            continue
-        seen.add(key)
-        cmds, n = copy_commands(media, dest, DELIVERY_MODE, item.GetLeftOffset(), item.GetDuration(),
-                                DELIVERY_HANDLES)
-        lines.append("echo {} ({} Dateien)".format(clip, n))
-        lines += cmds
-        report.done.append("{} ({} Dateien) -> {}".format(clip, n, dest))
-    if not report.done:
-        return None
-    lines += ["echo.", "echo Fertig.", "pause"]
-    bat = os.path.join(tempfile.gettempdir(),
-                       "vfx_delivery_{}.bat".format(datetime.datetime.now().strftime("%Y%m%d_%H%M%S")))
-    with open(bat, "w", encoding="utf-8", newline="\r\n") as fh:
-        fh.write("\n".join(lines) + "\n")
-    report.info.append("Auswahl: {}\n".format(scope))
-    if launch:
-        if os.name == "nt":
-            os.startfile(bat)  # eigenes Konsolenfenster, Resolve bleibt bedienbar
-        else:
-            subprocess.Popen(["sh", "-c", "echo 'nur unter Windows: {}'".format(bat)])
-    return bat
-
-
-EXPORT_TITLES = {"review": "VFX Review-MOVs", "delivery": "VFX EXR Delivery"}
-
-
-def run_export(g, kind):
-    title = EXPORT_TITLES[kind]
-    report = Report(title)
+def _get(project, key):
     try:
-        session = ResolveSession(get_resolve(g))
-        if kind == "review":
-            render_reviews(session, report)
+        return (project.GetSettings() or {}).get(key)
+    except Exception:
+        try:
+            return project.GetSetting(key)
+        except Exception:
+            return None
+
+
+def _set(project, key, value):
+    try:
+        project.SetSettings({key: value})
+    except Exception:
+        try:
+            project.SetSetting(key, value)
+        except Exception:
+            pass
+    got = _get(project, key)
+    return got is not None and str(got).lower() == str(value).lower()
+
+
+def apply_color(project, report, target=None):
+    saved = None
+    path = standard_file()
+    if target is None and os.path.isfile(path):
+        with open(path, "r", encoding="utf-8") as fh:
+            saved = json.load(fh)
+        report.info.append("Gespeicherter Standard: {}\n".format(path))
+        order = [k for k, _ in COLOR_TARGET] + [k for k in COLOR_KEYS if k not in dict(COLOR_TARGET)]
+        target = [(k, [saved[k]]) for k in order if k in saved and saved[k] not in (None, "")]
+    elif target is None:
+        target = COLOR_TARGET
+    mode = str(_get(project, "colorScienceMode") or "")
+    if mode.lower() not in ACES_MODES:
+        report.errors.append("Color Science ist '{}', nicht ACEScct.".format(mode or "?"))
+        report.info.append("Bitte einmal von Hand umstellen: File > Project Settings > Color Management >\n"
+                           "Color Science 'DaVinci ACEScct', speichern, dann dieses Skript erneut ausfuehren.\n"
+                           "(Das Skript stellt die Color Science absichtlich nicht selbst um, Resolve stuerzt dabei ab.)\n")
+        return
+    target = [(k, c) for k, c in target if k not in NEVER_SET]
+    for key, candidates in target:
+        before = _get(project, key)
+        if before is not None and str(before).lower() in [str(c).lower() for c in candidates[:1]]:
+            report.skipped.append("{} = {} (war schon so)".format(key, before))
+            continue
+        hit = next((c for c in candidates if _set(project, key, c)), None)
+        if hit is not None:
+            report.done.append("{}: {} -> {}".format(key, before, hit))
         else:
-            copy_delivery(session, report)
+            report.errors.append("{}: keiner der Werte akzeptiert ({}), aktuell: {}".format(
+                key, " / ".join(candidates), _get(project, key)))
+    if report.errors:
+        report.info.append("Fehlende Werte bitte einmal von Hand setzen (Project Settings > Color Management)\n"
+                           "und dann 'VFX Farbe als Standard speichern' ausfuehren.\n")
+
+
+def save_standard(project, report):
+    settings = project.GetSettings() or {}
+    data = {k: settings.get(k) for k in COLOR_KEYS if settings.get(k) not in (None, "")}
+    path = standard_file()
+    folder = os.path.dirname(path)
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+    report.info.append("Gespeichert nach {}\n".format(path))
+    report.done += ["{} = {}".format(k, v) for k, v in data.items()]
+
+
+def show_color(project, report):
+    settings = project.GetSettings() or {}
+    report.done += ["{} = {}".format(k, settings.get(k)) for k in COLOR_KEYS if k in settings]
+
+
+COLOR_TITLES = {"apply": "VFX Farbe Setup", "save": "VFX Farbe als Standard speichern", "show": "VFX Farbe anzeigen"}
+
+
+def run_color(g, mode):
+    title = COLOR_TITLES[mode]
+    heads = {"apply": ("Gesetzt", "Unveraendert"), "save": ("Gespeichert", ""), "show": ("Aktuelle Werte", "")}
+    report = Report(title, heads[mode])
+    try:
+        resolve = get_resolve(g)
+        project = resolve.GetProjectManager().GetCurrentProject()
+        if not project:
+            raise RuntimeError("Kein Projekt offen.")
+        {"apply": apply_color, "save": save_standard, "show": show_color}[mode](project, report)
+        if mode == "apply":
+            resolve.GetProjectManager().SaveProject()
     except Exception as exc:
         report.errors.append(str(exc))
-    if not (report.done or report.errors or report.skipped):
-        report.info = ["Keine Clips gefunden. Clips markieren oder VFX-Versionen in die Timeline legen."]
     show_popup(g, title, report.text())
     return report
 
-run_export(globals(), 'delivery')
+run_color(globals(), 'save')

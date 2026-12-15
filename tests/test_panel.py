@@ -174,8 +174,8 @@ def main():
         check("WindowStaysOnTopHint" in disp.win.props.get("WindowFlags", {}), "Panel bleibt im Vordergrund")
         # Installiertes Skript wird frisch ausgefuehrt (Update greift ohne Panel-Neustart)
         sdir = os.path.join(tmp, "Utility")
-        os.makedirs(sdir)
-        with open(os.path.join(sdir, "VFX Export.py"), "w", encoding="utf-8") as fh:
+        os.makedirs(os.path.join(sdir, "VFX"))
+        with open(os.path.join(sdir, "VFX", "Export.py"), "w", encoding="utf-8") as fh:
             fh.write("globals()['resolve'].ran = 'neu'\n")
         open(os.path.join(sdir, "VFX Panel.py"), "w").close()
         g2 = {"resolve": Obj(), "bmd": 1, "__file__": os.path.join(sdir, "VFX Panel.py"), "run_panel": 1}

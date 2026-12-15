@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-# VFX Version Latest (ganze Timeline)
-# Wirkt auf: alle Videospuren der Timeline
+# Version Status (ganze Timeline)
+# Wirkt auf: alle Videospuren der Timeline, aendert nichts
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """
 VFX Versions fuer DaVinci Resolve Studio (getestet gegen API-Doku 21.1.2)
@@ -806,4 +806,4 @@ def _safe_name(item):
     except Exception:
         return "?"
 
-run(globals(), 'latest', 'all')
+run(globals(), 'status', 'all')

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# VFX Export
+# Export
 # Wirkt auf: Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery, Thumbnails)
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# VFX Version Down
+# Version Up
 # Wirkt auf: markierte Clips, sonst Clip unter dem Playhead
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """
@@ -806,4 +806,4 @@ def _safe_name(item):
     except Exception:
         return "?"
 
-run(globals(), 'down', 'auto')
+run(globals(), 'up', 'auto')
