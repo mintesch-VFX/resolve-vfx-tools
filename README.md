@@ -99,6 +99,9 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 | 04 EXR Delivery | kopiert die ganze Sequenz (oder den Schnitt) |
 | 06 JPG Thumbnails | erstes Bild des Schnitts, längste Kante 480 |
 
+**Danach rendern** (Zeile 02): Nach dem ShotSetup rendert Nuke im Hintergrund jedes neue Skript über `Write_exr`
+(z.B. v00 zum Prüfen). Build Track > 02 Nuke-Render legt die Renders danach pro Shot framegenau auf die Spur VFX.
+
 Es ist immer nur ein Export aktiv: Ein Haken nimmt die anderen weg. Für ein Nuke-Skript, das auf Kopie oder Denoise zeigt,
 erst 00 EXR Copy bzw. 01 Denoise exportieren, dann 02 Nuke-Skript. Die Reads finden die Ergebnisse auf der Platte
 (auch eine Kopie, die noch läuft, bekommt den vollen Bereich). ShotSetup mit DasGrain Analyze erst starten,
