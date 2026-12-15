@@ -14,7 +14,7 @@ Gebaut gegen die Scripting-Doku deiner installierten Version (Resolve 21.1.2).
 | VFX Version Latest (ganze Timeline) | alle Videospuren |
 | VFX Version Status (ganze Timeline) | zeigt nur an, welche Clips veraltet sind, ändert nichts |
 | **VFX Export** | Fenster mit allen Exporten, Pfade mit Tokens änderbar (siehe unten) |
-| **VFX Denoise einsetzen** | legt nach dem Denoise-Export die entrauschten Sequenzen framegenau auf `<Spur>_denoise` über das Original |
+| **VFX Build Track** | legt Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf `<Spur>_copy`/`_denoise` über das Original |
 | **VFX Copy Cuts** | Schnitte einer Spur auf ein langes Referenz-File übertragen (wie Copy Cuts in Nuke Studio) |
 | VFX Export Review MOVs | markierte Clips, sonst alle VFX-Clips der Timeline |
 | VFX Export EXR Delivery | markierte Clips, sonst alle VFX-Clips der Timeline |
@@ -160,14 +160,15 @@ Falls die Skripte dort nicht auftauchen: Das VFX Panel hat alle Tools als Button
 - **VFX Clipnamen (ganze Timeline)**: benennt alle Timeline-Clips wie in Nuke Studio, also `JPT_0001_030_v02` statt `JPT_0001_030_v02.[1001-1100].exr`. Media-Pool-Clips und Dateien bleiben unveraendert.
 - Beim Versionieren wird der Clipname automatisch mitgezogen (`RENAME_CLIPS`).
 
-## Denoise einsetzen
+## Build Track (Export-Struktur)
 
-Nach dem Export „01 Denoise“: **VFX Denoise einsetzen** (auch im VFX Panel) nimmt die markierten Clips,
-sonst alle Clips auf den Spuren des Denoise-Presets (z.B. BG), sucht die Sequenz im Zielordner des Presets
-und legt sie an dieselbe Stelle mit demselben Bildbereich auf die Spur `BG_denoise`. Gibt es die Spur nicht,
-wird sie direkt über BG eingefügt (wenn Resolve das per Skript kann, sonst ganz oben, steht im Bericht).
-Das Original bleibt unverändert, es gibt keinen Relink. Das Nuke-Skript-Preset nimmt danach beide Spuren
-als Reads. Schon belegte Stellen, fehlende Ordner und zu kurze Denoise-Bereiche stehen im Bericht.
+Wie „Build Track from Export Structure“ in Nuke Studio. Nach dem Export: **VFX Build Track** (auch im VFX Panel)
+fragt in einem kleinen Dialog, welche Exporte eingesetzt werden sollen: 00 EXR Copy, 01 Denoise, 04 EXR Delivery,
+auch mehrere in einem Schritt (Standard: Copy und Denoise). Pro Preset nimmt es die markierten Clips, sonst alle
+Clips auf den Spuren des Presets, sucht die Sequenz im Zielordner des Presets und legt sie an dieselbe Stelle mit
+demselben Bildbereich auf `<Spur>_copy`, `<Spur>_denoise` bzw. `<Spur>_delivery`. Fehlt die Spur, wird sie direkt
+über der Originalspur eingefügt (sonst ganz oben, steht im Bericht). Das Original bleibt, kein Relink.
+Schon belegte Stellen, fehlende Ordner und zu kurze Bereiche stehen im Bericht.
 Die Sequenzen landen im Media Pool unter `VFX Versions/<Shot>`.
 
 ## Copy Cuts

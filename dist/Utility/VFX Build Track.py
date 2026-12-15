@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-# VFX Denoise einsetzen
-# Wirkt auf: Denoise-Sequenzen aus den Shot-Ordnern framegenau auf Spur <Spur>_denoise ueber das Original
+# VFX Build Track
+# Wirkt auf: Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf <Spur>_copy/_denoise ueber das Original
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """
 VFX Versions fuer DaVinci Resolve Studio (getestet gegen API-Doku 21.1.2)
@@ -2106,24 +2106,28 @@ def run_window(g):
         show_popup(g, "VFX Export", "Fehler: {}\n\n{}".format(exc, traceback.format_exc()))
 
 """
-VFX Denoise einsetzen: Nach dem Export "01 Denoise" die entrauschten Sequenzen aus den Shot-Ordnern
-framegenau ueber die Originale in die Timeline legen.
+VFX Build Track (wie "Build Track from Export Structure" in Nuke Studio): Nach einem Export die
+Ergebnisse aus den Shot-Ordnern framegenau ueber die Originale in die Timeline legen.
 
-* Welche Clips: markierte, sonst alle Clips auf den Spuren des Denoise-Presets (z.B. BG).
-* Wohin: Spur "<Spur>_denoise" (z.B. BG_denoise). Gibt es die noch nicht, wird sie direkt ueber
-  der Originalspur angelegt (falls Resolve das kann, sonst ganz oben).
-* Pfad: genau der Zielpfad aus dem Denoise-Preset im Fenster VFX Export (gespeicherte Einstellungen).
-* Original bleibt unveraendert, kein Relink. Das Nuke-Skript-Preset nimmt beide Spuren als Reads
-  (BG und BG_denoise), der BG_denoise-Read zeigt auf den Denoise-Ordner.
+* Im Dialog waehlst Du die Presets (EXR Copy, Denoise, EXR Delivery), auch mehrere in einem Schritt.
+* Welche Clips: markierte, sonst alle Clips auf den Spuren des jeweiligen Presets (z.B. BG).
+* Wohin: Spur "<Spur>_copy", "<Spur>_denoise" bzw. "<Spur>_delivery". Gibt es die noch nicht, wird sie
+  direkt ueber der Originalspur angelegt (falls Resolve das kann, sonst ganz oben).
+* Pfad: genau der Zielpfad aus dem Preset im Fenster VFX Export (gespeicherte Einstellungen).
+* Original bleibt unveraendert, kein Relink. Das Nuke-Skript-Preset nimmt die Spuren als Reads.
 """
 import os
 
 
-DENOISE_SUFFIX = "_denoise"
+# Preset -> Spur-Endung. Nur Presets, die Bildsequenzen in Shot-Ordner schreiben.
+BUILD_PRESETS = [("copy", "_copy", "00 EXR Copy"), ("denoise", "_denoise", "01 Denoise"),
+                 ("delivery", "_delivery", "04 EXR Delivery")]
+BUILD_SUFFIXES = tuple(s for _p, s, _l in BUILD_PRESETS)
+BUILD_DEFAULT = ("copy", "denoise")
 
 
-def denoise_media(target, media):
-    """Sequenz im Denoise-Ordner, die zur Original-Sequenz passt."""
+def export_media(target, media):
+    """Sequenz im Export-Ordner, die zur Original-Sequenz passt."""
     folder = os.path.dirname(target)
     if not os.path.isdir(folder):
         return None, "Ordner fehlt: " + folder
@@ -2137,16 +2141,16 @@ def denoise_media(target, media):
     return seqs[0], None
 
 
-def denoise_span(clip, dn):
-    """(Offset in der Denoise-Sequenz, Laenge) fuer den Schnitt des Original-Clips, oder Problem."""
+def export_span(clip, dn):
+    """(Offset in der exportierten Sequenz, Laenge) fuer den Schnitt des Original-Clips, oder Problem."""
     media = clip["media"]
     first_src = media.first + int(clip["left"])
     last_src = first_src + int(clip["duration"]) - 1
     if first_src < dn.first or last_src > dn.last:
-        return None, "Denoise hat {}-{}, Schnitt braucht {}-{}".format(dn.first, dn.last, first_src, last_src)
+        return None, "Export hat {}-{}, Schnitt braucht {}-{}".format(dn.first, dn.last, first_src, last_src)
     missing = [f for f in (dn.missing or []) if first_src <= f <= last_src]
     if missing:
-        return None, "{} Frames fehlen im Denoise (z.B. {})".format(len(missing), missing[0])
+        return None, "{} Frames fehlen im Export (z.B. {})".format(len(missing), missing[0])
     return (first_src - dn.first, int(clip["duration"])), None
 
 
@@ -2218,14 +2222,16 @@ def place(session, pool, mpi, track, rec, off, length, first, mode):
     return None, mode
 
 
-def place_denoise(session, settings, report):
-    p = preset(settings, "denoise")
+def build_track(session, settings, pid, report):
+    """Ergebnisse eines Presets einsetzen."""
+    suffix, label_p = next((sfx, lab) for p_, sfx, lab in BUILD_PRESETS if p_ == pid)
+    p = preset(settings, pid)
     clips, _all, scope = collect_clips(session, settings)
-    report.info.append("Auswahl: {}, Spuren laut Denoise-Preset: {}\n".format(scope, p.get("tracks") or "alle"))
+    report.info.append("{}: {}, Spuren {}".format(label_p, scope, p.get("tracks") or "alle"))
     todo = [c for c in clips if track_matches(c["track"], p.get("tracks"))
-            and not (c["track"] or "").lower().endswith(DENOISE_SUFFIX)]
+            and not (c["track"] or "").lower().endswith(BUILD_SUFFIXES)]
     if not todo:
-        report.info.append("Keine passenden Clips. Spuren im Denoise-Preset pruefen (VFX Export).")
+        report.info.append("  keine passenden Clips, Spuren im Preset pruefen (VFX Export)")
         return
     tl = session.timeline
     mode = None
@@ -2239,17 +2245,27 @@ def place_denoise(session, settings, report):
         if problem:
             report.errors.append("{}: {}".format(label, problem))
             continue
-        dn, problem = denoise_media(target, c["media"])
+        dn, problem = export_media(target, c["media"])
         if problem:
-            report.skipped.append("{}: {}".format(label, problem))
+            report.skipped.append("{} {}: {}".format(label_p, label, problem))
             continue
-        span, problem = denoise_span(c, dn)
+        span, problem = export_span(c, dn)
         if problem:
-            report.skipped.append("{}: {}".format(label, problem))
+            report.skipped.append("{} {}: {}".format(label_p, label, problem))
             continue
-        name = (c["track"] or "V{}".format(c["track_index"])) + DENOISE_SUFFIX
+        name = (c["track"] or "V{}".format(c["track_index"])) + suffix
         if name not in tracks:
-            tracks[name] = ensure_track(tl, c["track_index"], name, report)
+            before = tl.GetTrackCount("video") or 0
+            idx = ensure_track(tl, c["track_index"], name, report)
+            if (tl.GetTrackCount("video") or 0) > before and idx < (tl.GetTrackCount("video") or 0):
+                # Spur eingefuegt: alles darueber rutscht eine Spur hoch
+                for o in todo:
+                    if o["track_index"] >= idx:
+                        o["track_index"] += 1
+                for k in tracks:
+                    if tracks[k] >= idx:
+                        tracks[k] += 1
+            tracks[name] = idx
         track = tracks[name]
         if _overlaps_on(tl, track, c["start"], c["end"]):
             report.skipped.append("{}: auf {} liegt dort schon ein Clip".format(label, name))
@@ -2260,22 +2276,62 @@ def place_denoise(session, settings, report):
             report.errors.append("{}: konnte nicht in die Timeline gelegt werden".format(label))
             continue
         try:
-            item.SetName(c["clip"] + DENOISE_SUFFIX)
+            item.SetName(c["clip"] + suffix)
         except Exception:
             pass
         report.done.append("{} -> {} ({} Frames)".format(label, name, span[1]))
 
 
-def run_place_denoise(g):
-    title = "VFX Denoise einsetzen"
+def ask_presets(g, resolve):
+    """Kleiner Dialog: welche Presets einsetzen. Liefert Liste der IDs oder None."""
+    fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
+    ui = fu.UIManager
+    disp = g["bmd"].UIDispatcher(ui)
+    rows = [ui.Label({"Text": "Ergebnisse dieser Exporte ueber die Originale legen:", "Weight": 0})]
+    for pid, sfx, lab in BUILD_PRESETS:
+        rows.append(ui.CheckBox({"ID": "bt_" + pid, "Text": "{}   (Spur <Spur>{})".format(lab, sfx),
+                                 "Checked": pid in BUILD_DEFAULT, "Weight": 0}))
+    rows.append(ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "Go", "Text": "Einsetzen"}),
+                                          ui.Button({"ID": "Cancel", "Text": "Abbrechen"})]))
+    win = disp.AddWindow({"ID": "VFXBuildTrackWin", "WindowTitle": "VFX Build Track",
+                          "Geometry": [400, 300, 420, 190]}, [ui.VGroup(rows)])
+    it = win.GetItems()
+    choice = {}
+
+    def go(ev):
+        choice["ids"] = [pid for pid, _s, _l in BUILD_PRESETS if it["bt_" + pid].Checked]
+        disp.ExitLoop()
+
+    def cancel(ev):
+        disp.ExitLoop()
+
+    win.On.Go.Clicked = go
+    win.On.Cancel.Clicked = cancel
+    win.On.VFXBuildTrackWin.Close = cancel
+    win.Show()
+    disp.RunLoop()
+    win.Hide()
+    return choice.get("ids")
+
+
+def run_build_track(g, ids=None):
+    title = "VFX Build Track"
     report = Report(title, ("Eingesetzt", "Uebersprungen"))
     try:
-        session = ResolveSession(get_resolve(g))
-        place_denoise(session, load_settings(), report)
+        resolve = get_resolve(g)
+        if ids is None:
+            ids = ask_presets(g, resolve)
+            if not ids:
+                return report
+        session = ResolveSession(resolve)
+        settings = load_settings()
+        for pid in ids:
+            build_track(session, settings, pid, report)
+        report.info.append("")
     except Exception as exc:
         import traceback
         report.errors.append("{}\n{}".format(exc, traceback.format_exc()))
     show_popup(g, title, report.text())
     return report
 
-run_place_denoise(globals())
+run_build_track(globals())

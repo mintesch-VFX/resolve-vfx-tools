@@ -8,7 +8,7 @@ OUT = os.path.join(HERE, "dist", "Utility")
 
 # Dateiname: (Module, Aufruf, Beschreibung)
 SCRIPTS = {
-    "VFX Panel.py": (["vfx_versions_core", "vfx_exportwin", "vfx_copycuts", "vfx_color", "vfx_denoiseplace", "vfx_panel"],
+    "VFX Panel.py": (["vfx_versions_core", "vfx_exportwin", "vfx_copycuts", "vfx_color", "vfx_buildtrack", "vfx_panel"],
                      "run_panel(globals())",
                      "schwebendes Panel mit Buttons fuer alle VFX-Tools, Live-Info zum Clip unter dem Playhead"),
     "VFX Version Up.py": (["vfx_versions_core"], "run(globals(), 'up', 'auto')",
@@ -31,8 +31,8 @@ SCRIPTS = {
                                    "markierte Clips, sonst alle VFX-Clips der Timeline"),
     "VFX Export.py": (["vfx_versions_core", "vfx_exportwin"], "run_window(globals())",
                       "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery, Thumbnails)"),
-    "VFX Denoise einsetzen.py": (["vfx_versions_core", "vfx_exportwin", "vfx_denoiseplace"], "run_place_denoise(globals())",
-                                 "Denoise-Sequenzen aus den Shot-Ordnern framegenau auf Spur <Spur>_denoise ueber das Original"),
+    "VFX Build Track.py": (["vfx_versions_core", "vfx_exportwin", "vfx_buildtrack"], "run_build_track(globals())",
+                           "Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf <Spur>_copy/_denoise ueber das Original"),
     "VFX Copy Cuts.py": (["vfx_versions_core", "vfx_exportwin", "vfx_copycuts"], "run_copycuts(globals())",
                          "Schnitte einer Spur auf ein langes Referenz-File uebertragen, neue Spur"),
     "VFX Farbe Setup.py": (["vfx_versions_core", "vfx_color"], "run_color(globals(), 'apply')",

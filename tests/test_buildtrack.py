@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Offline-Test fuer VFX Denoise einsetzen. Aufruf: python tests/test_denoiseplace.py"""
+"""Offline-Test fuer VFX Build Track. Aufruf: python tests/test_buildtrack.py"""
 import os
 import shutil
 import sys
@@ -10,7 +10,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import test_versions as tv  # noqa: E402
 import test_exportwin as tw  # noqa: E402
-import vfx_denoiseplace as dp  # noqa: E402
+import vfx_buildtrack as dp  # noqa: E402
 
 check = tv.check
 
@@ -96,7 +96,7 @@ def main():
     try:
         session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, True)
         rep = dp.Report("t", ("a", "b"))
-        dp.place_denoise(session, settings, rep)
+        dp.build_track(session, settings, "denoise", rep)
         print(rep.text())
         check(tl.names == {1: "BG", 2: "BG_denoise", 3: "VFX"}, "neue Spur BG_denoise direkt ueber BG: {}".format(tl.names))
         dn = tl.tracks[2]
@@ -107,7 +107,7 @@ def main():
         check(not rep.errors, "keine Fehler")
 
         rep = dp.Report("t", ("a", "b"))
-        dp.place_denoise(session, settings, rep)
+        dp.build_track(session, settings, "denoise", rep)
         check(len(tl.tracks[2]) == 1 and any("schon ein Clip" in s for s in rep.skipped), "zweimal: nichts doppelt")
 
         # Resolve kann nicht einfuegen: Spur oben
@@ -115,7 +115,7 @@ def main():
         os.makedirs(tmp)
         session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, False)
         rep = dp.Report("t", ("a", "b"))
-        dp.place_denoise(session, settings, rep)
+        dp.build_track(session, settings, "denoise", rep)
         check(tl.names.get(3) == "BG_denoise" and len(tl.tracks[3]) == 1 and any("ganz oben" in s for s in rep.info),
               "ohne Einfuegen: Spur oben, Hinweis im Bericht")
 
@@ -124,13 +124,39 @@ def main():
         os.makedirs(tmp)
         session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, True, with_denoise=False)
         rep = dp.Report("t", ("a", "b"))
-        dp.place_denoise(session, settings, rep)
+        dp.build_track(session, settings, "denoise", rep)
         check(len(tl.tracks) == 2 and any("Ordner fehlt" in s for s in rep.skipped), "ohne Denoise: keine Spur, Hinweis")
+
+        # Copy und Denoise in einem Schritt, zwei Quellspuren (BG, FG): Spurindizes rutschen mit
+        shutil.rmtree(tmp)
+        os.makedirs(tmp)
+        session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, True)
+        root = os.path.join(tmp, "JACKPOT")
+        cp_dir = os.path.join(root, "SCENES", "JPT_0016_010", "FOOTAGE", "JPT_0016_010_BG")
+        tv.touch_seq(cp_dir, "A001C003_250820_R1AB.", ".exr", 1001, 1128)
+        fg_dir = os.path.join(root, "SCENES", "JPT_0016_010", "FOOTAGE", "JPT_0016_010_FG")
+        tv.touch_seq(fg_dir, "A001C003_250820_R1AB.", ".exr", 1001, 1128)
+        m_cam = i_bg.mpi
+        i_fg = tw.Item("JPT_0016_010_FG", m_cam, 15, 128, 86400, 2)
+        tl.tracks = {1: [i_bg], 2: [i_fg], 3: [i_vfx]}
+        i_vfx.track = 3
+        tl.names = {1: "BG", 2: "FG", 3: "VFX"}
+        dp.preset(settings, "copy")["tracks"] = "BG, FG"
+        rep = dp.Report("t", ("a", "b"))
+        for pid in ("copy", "denoise"):
+            dp.build_track(session, settings, pid, rep)
+        order = [tl.names[i] for i in sorted(tl.names)]
+        check(order == ["BG", "BG_denoise", "BG_copy", "FG", "FG_copy", "VFX"], "Spuren: {}".format(order))
+        check(all(len(tl.tracks[i]) == 1 for i in tl.tracks), "auf jeder Spur genau ein Clip")
+        fgc = tl.tracks[order.index("FG_copy") + 1][0]
+        check(fgc.name == "JPT_0016_010_FG_copy" and fgc.GetMediaPoolItem().first + fgc.left == 1001,
+              "FG_copy framegenau ueber FG")
+        check(not rep.errors, "keine Fehler: " + str(rep.errors))
 
         # Denoise zu kurz
         m = dp.Media(os.path.join(tmp, "x"), "a.", ".exr", frames=list(range(1005, 1100)), pad=4)
         c = {"media": dp.Media(tmp, "a.", ".exr", frames=list(range(986, 1144)), pad=4), "left": 15, "duration": 128}
-        span, problem = dp.denoise_span(c, m)
+        span, problem = dp.export_span(c, m)
         check(span is None and "1001-1128" in problem, "Denoise deckt Schnitt nicht ab: gemeldet")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
