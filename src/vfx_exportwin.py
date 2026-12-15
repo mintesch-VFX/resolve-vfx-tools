@@ -376,7 +376,13 @@ def read_source(c, settings, on, exists):
             found = [m for m in scan_dir(folder) if m.is_sequence]
             if found:
                 m = found[0]
-                return filename_pattern(m), (m.first, m.last)
+                rng = (m.first, m.last)
+                want = source_range(c, p.get("range", "cut"), p.get("handles", 0)) if media is not None else None
+                # Liegt das Gefundene innerhalb dessen, was die Kopie liefern soll, laeuft sie evtl. noch
+                # im Hintergrund: dann den vollen Bereich nehmen statt halb kopierter Frames.
+                if want and want[0] <= m.first and m.last <= want[1]:
+                    rng = tuple(want)
+                return filename_pattern(m), rng
     if media is None:
         return None, None
     if media.is_sequence:
@@ -1127,10 +1133,20 @@ def pick_for_field(fu, field, text, settings_root, tasks):
     return template_with_dir(text, tokenize_dir(picked, clip, root))
 
 
+def only_one_on(settings, keep=None):
+    """Immer nur ein Export aktiv. keep = ID, die an bleiben soll, sonst die erste eingeschaltete."""
+    on = [p["id"] for p in settings["presets"] if p.get("on")]
+    keep = keep if keep in PRESET_IDS else (on[0] if on else None)
+    for p in settings["presets"]:
+        p["on"] = p["id"] == keep
+    return keep
+
+
 def show_window(g):
     resolve = get_resolve(g)
     session = ResolveSession(resolve)
     settings = load_settings()
+    only_one_on(settings)
     fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
     bmd_mod = g["bmd"]
     ui = fu.UIManager
@@ -1239,6 +1255,18 @@ def show_window(g):
 
     for field in PICKERS:
         getattr(win_.On, "Pick_" + field).Clicked = make_pick(field)
+    def make_exclusive(pid):
+        def handler(ev=None):
+            # Nur Haken umsetzen, das ist im Handler unkritisch
+            if items["on_" + pid].Checked:
+                for other in PRESET_IDS:
+                    if other != pid:
+                        items["on_" + other].Checked = False
+            refresh()
+        return handler
+
+    for pid in PRESET_IDS:
+        getattr(win_.On, "on_" + pid).Clicked = make_exclusive(pid)
     win_.On.BtnPreview.Clicked = refresh
     win_.On.BtnSave.Clicked = save
     win_.On.BtnExport.Clicked = export

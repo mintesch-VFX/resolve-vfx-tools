@@ -92,7 +92,10 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 | 04 EXR Delivery | kopiert die ganze Sequenz (oder den Schnitt) |
 | 06 JPG Thumbnails | erstes Bild des Schnitts, längste Kante 480 |
 
-Reihenfolge im Hintergrundfenster: erst alle Kopien, dann Denoise, dann ShotSetup (Analyze braucht die Frames).
+Es ist immer nur ein Export aktiv: Ein Haken nimmt die anderen weg. Für ein Nuke-Skript, das auf Kopie oder Denoise zeigt,
+erst 00 EXR Copy bzw. 01 Denoise exportieren, dann 02 Nuke-Skript. Die Reads finden die Ergebnisse auf der Platte
+(auch eine Kopie, die noch läuft, bekommt den vollen Bereich). ShotSetup mit DasGrain Analyze erst starten,
+wenn das Kopierfenster fertig ist, Analyze braucht alle Frames.
 
 ## Export (einzelne Skripte)
 

@@ -119,6 +119,17 @@ def main():
               and reads["BG_denoise"]["range"] == (993, 1136), "BG_denoise-Read zeigt auf den Denoise")
         check(reads["VFX"]["path"].endswith("OUT/JPT_0016_010_v03/JPT_0016_010_v03_%04d.exr"), "VFX-Read Original")
 
+        # Nur Nuke-Skript, Kopie liegt halb auf der Platte (laeuft noch): voller Bereich
+        half = os.path.dirname(cp.target)
+        tv.touch_seq(half, "A001C003_250820_R1AB.", ".exr", 1001, 1050)
+        solo = xw.merge_settings({"projectroot": root.replace("\\", "/")})
+        xw.preset(solo, "nuke")["on"] = True
+        nk2 = next(t for t in xw.plan(clips, dict(solo, _all_clips=all_clips)) if t.extra["pid"] == "nuke")
+        bg2 = next(r for r in nk2.extra["reads"] if r["clip"]["track"] == "BG")
+        check(bg2["path"].endswith("FOOTAGE/JPT_0016_010_BG/A001C003_250820_R1AB.%04d.exr") and bg2["range"] == (1001, 1128),
+              "Nuke allein: Read auf halb fertige Kopie mit vollem Bereich ({})".format(bg2["range"]))
+        shutil.rmtree(half)
+
         text = xw.nuke_script(nk, settings, 24)
         check("name BG_HiddenOUT" in text and "name BG_denoise_HiddenOUT" in text and "VFX_HiddenOUT" not in text,
               "HiddenOUT nur fuer BG und BG_denoise")
@@ -266,6 +277,12 @@ def main():
     check(xw.pick_for_field(fu, "nuke_exe", "", "", []) == "C:\\Program Files\\Nuke17.0v1\\Nuke17.0.exe", "Nuke.exe absolut")
     check(set(xw.PICKERS) >= {"projectroot", "nuke_exe", "nuke_dir", "template_denoise", "write_nuke", "path_review"},
           "alle Pfadfelder haben einen Knopf")
+    st = xw.load_settings.__globals__["_copy"].deepcopy(xw.DEFAULT_SETTINGS)
+    for pid in ("copy", "nuke", "review"):
+        xw.preset(st, pid)["on"] = True
+    check(xw.only_one_on(st) == "copy" and [p["id"] for p in st["presets"] if p["on"]] == ["copy"],
+          "nur ein Export aktiv (alte Einstellung mit mehreren: der erste bleibt)")
+    check(xw.only_one_on(st, "review") == "review" and sum(p["on"] for p in st["presets"]) == 1, "Wechsel auf Review")
     print("\n{} Fehler".format(check.failed))
     return check.failed
 
