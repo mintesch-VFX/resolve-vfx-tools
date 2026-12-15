@@ -1971,7 +1971,7 @@ def _ui_row_preset(ui, p):
                       "Weight": 0}),
             ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
                          "MaximumSize": [50, 24],
-                         "ToolTip": "Einsetzen danach mit Build Track > 02 Nuke-Render"}),
+                         "ToolTip": "Einsetzen danach mit VFX Import > 02 Nuke-Render"}),
             ui.HGap(0, 1)]))
     return rows
 
@@ -2620,7 +2620,7 @@ def run_color(g, mode):
     return report
 
 """
-VFX Build Track (wie "Build Track from Export Structure" in Nuke Studio): Nach einem Export die
+VFX Import (wie "Build Track from Export Structure" in Nuke Studio): Nach einem Export die
 Ergebnisse aus den Shot-Ordnern framegenau ueber die Originale in die Timeline legen.
 
 * Im Dialog waehlst Du die Presets (EXR Copy, Denoise, EXR Delivery), auch mehrere in einem Schritt.
@@ -2925,7 +2925,7 @@ def ask_presets(g, resolve):
                                  "Checked": pid in BUILD_DEFAULT, "Weight": 0}))
     rows.append(ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "Go", "Text": "Einsetzen"}),
                                           ui.Button({"ID": "Cancel", "Text": "Abbrechen"})]))
-    win = disp.AddWindow({"ID": "VFXBuildTrackWin", "WindowTitle": "VFX Build Track",
+    win = disp.AddWindow({"ID": "VFXBuildTrackWin", "WindowTitle": "VFX Import",
                           "Geometry": [400, 300, 460, 220]}, [ui.VGroup(rows)])
     it = win.GetItems()
     choice = {}
@@ -2947,7 +2947,7 @@ def ask_presets(g, resolve):
 
 
 def run_build_track(g, ids=None):
-    title = "VFX Build Track"
+    title = "VFX Import"
     report = Report(title, ("Eingesetzt", "Uebersprungen"))
     try:
         resolve = get_resolve(g)
@@ -3010,7 +3010,7 @@ PANEL_GROUPS = [
     ]),
     ("Export", [
         ("export", "VFX Export ...", "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery)"),
-        ("build_track", "Build Track ...", "Export-Ergebnisse (Copy, Denoise, Delivery) aus den Shot-Ordnern ueber die Originale legen"),
+        ("build_track", "VFX Import ...", "Export-Ergebnisse (Copy, Denoise, Nuke-Render, Delivery) aus den Shot-Ordnern ueber die Originale legen"),
         ("copycuts", "Copy Cuts ...", "Schnitte einer Spur auf ein langes Referenz-File uebertragen"),
     ]),
     ("Farbe", [
@@ -3027,7 +3027,7 @@ ACTION_SCRIPTS = {
     "up": "VFX/Version Up.py", "down": "VFX/Version Down.py", "latest": "VFX/Version Latest.py",
     "latest_all": "VFX/Version Latest (ganze Timeline).py", "status_all": "VFX/Version Status (ganze Timeline).py",
     "wipe": "VFX/Wipe an-aus.py", "names": "VFX/Clipnamen (ganze Timeline).py", "export": "VFX/Export.py",
-    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Build Track.py", "color_apply": "VFX/Farbe Setup.py",
+    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Import.py", "color_apply": "VFX/Farbe Setup.py",
     "color_show": "VFX/Farbe anzeigen.py", "color_save": "VFX/Farbe als Standard speichern.py",
 }
 HOST_GLOBALS = ("resolve", "fusion", "fu", "bmd", "app", "comp", "composition", "__builtins__")

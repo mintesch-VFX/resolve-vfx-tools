@@ -1168,7 +1168,7 @@ def _ui_row_preset(ui, p):
                       "Weight": 0}),
             ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
                          "MaximumSize": [50, 24],
-                         "ToolTip": "Einsetzen danach mit Build Track > 02 Nuke-Render"}),
+                         "ToolTip": "Einsetzen danach mit VFX Import > 02 Nuke-Render"}),
             ui.HGap(0, 1)]))
     return rows
 

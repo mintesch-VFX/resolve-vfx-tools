@@ -48,7 +48,7 @@ PANEL_GROUPS = [
     ]),
     ("Export", [
         ("export", "VFX Export ...", "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery)"),
-        ("build_track", "Build Track ...", "Export-Ergebnisse (Copy, Denoise, Delivery) aus den Shot-Ordnern ueber die Originale legen"),
+        ("build_track", "VFX Import ...", "Export-Ergebnisse (Copy, Denoise, Nuke-Render, Delivery) aus den Shot-Ordnern ueber die Originale legen"),
         ("copycuts", "Copy Cuts ...", "Schnitte einer Spur auf ein langes Referenz-File uebertragen"),
     ]),
     ("Farbe", [
@@ -65,7 +65,7 @@ ACTION_SCRIPTS = {
     "up": "VFX/Version Up.py", "down": "VFX/Version Down.py", "latest": "VFX/Version Latest.py",
     "latest_all": "VFX/Version Latest (ganze Timeline).py", "status_all": "VFX/Version Status (ganze Timeline).py",
     "wipe": "VFX/Wipe an-aus.py", "names": "VFX/Clipnamen (ganze Timeline).py", "export": "VFX/Export.py",
-    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Build Track.py", "color_apply": "VFX/Farbe Setup.py",
+    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Import.py", "color_apply": "VFX/Farbe Setup.py",
     "color_show": "VFX/Farbe anzeigen.py", "color_save": "VFX/Farbe als Standard speichern.py",
 }
 HOST_GLOBALS = ("resolve", "fusion", "fu", "bmd", "app", "comp", "composition", "__builtins__")

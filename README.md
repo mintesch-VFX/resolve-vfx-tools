@@ -15,7 +15,7 @@ Direkt im Menü steht nur **VFX Panel**, alle anderen Skripte liegen im Untermen
 | VFX > Version Status (ganze Timeline) | zeigt nur an, welche Clips veraltet sind, ändert nichts |
 | VFX > Wipe an-aus, Clipnamen (ganze Timeline) | siehe unten |
 | VFX > **Export** | Fenster mit allen Exporten, Pfade mit Tokens änderbar (siehe unten) |
-| VFX > **Build Track** | legt Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf `<Spur>_copy`/`_denoise` über das Original |
+| VFX > **Import** | legt Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf `<Spur>_copy`/`_denoise` über das Original |
 | VFX > **Copy Cuts** | Schnitte einer Spur auf ein langes Referenz-File übertragen (wie Copy Cuts in Nuke Studio) |
 | VFX > Farbe Setup / anzeigen / als Standard speichern | siehe Farbmanagement |
 
@@ -102,7 +102,7 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 
 **05 Nuke rendern** ist ein eigener Schritt: rendert die vorhandenen Skripte der gewählten Shots (Pfad und `{version}`
 in Zeile 05, z.B. v00) im Hintergrund über `Write_exr`. Fehlt ein Skript, steht es unter Übersprungen.
-Build Track > 02 Nuke-Render legt die Renders danach pro Shot framegenau auf die Spur VFX (Version aus Zeile 05).
+VFX Import > 02 Nuke-Render legt die Renders danach pro Shot framegenau auf die Spur VFX (Version aus Zeile 05).
 Gibt es beim Export von 02 schon Skripte, fragt das Fenster nach: Überschreiben (vorher `.bak_<Datum>`) oder Überspringen.
 
 Es ist immer nur ein Export aktiv: Ein Haken nimmt die anderen weg. Für ein Nuke-Skript, das auf Kopie oder Denoise zeigt,
@@ -173,9 +173,9 @@ Falls die Skripte dort nicht auftauchen: Das VFX Panel hat alle Tools als Button
 - **VFX Clipnamen (ganze Timeline)**: benennt alle Timeline-Clips wie in Nuke Studio, also `JPT_0001_030_v02` statt `JPT_0001_030_v02.[1001-1100].exr`. Media-Pool-Clips und Dateien bleiben unveraendert.
 - Beim Versionieren wird der Clipname automatisch mitgezogen (`RENAME_CLIPS`).
 
-## Build Track (Export-Struktur)
+## VFX Import (Export-Struktur)
 
-Wie „Build Track from Export Structure“ in Nuke Studio. Nach dem Export: **VFX Build Track** (auch im VFX Panel)
+Wie „Build Track from Export Structure“ in Nuke Studio. Nach dem Export: **VFX > Import** (auch im VFX Panel)
 fragt in einem kleinen Dialog, welche Exporte eingesetzt werden sollen: 00 EXR Copy, 01 Denoise, 04 EXR Delivery,
 auch mehrere in einem Schritt (Standard: Copy und Denoise). Pro Preset nimmt es die markierten Clips, sonst alle
 Clips auf den Spuren des Presets, und sucht die Sequenz im Zielordner des Presets. **EXR Copy ersetzt** die Clips direkt

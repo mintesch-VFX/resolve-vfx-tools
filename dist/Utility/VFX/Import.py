@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Build Track
+# Import
 # Wirkt auf: Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf <Spur>_copy/_denoise ueber das Original
 # Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
 """
@@ -1971,7 +1971,7 @@ def _ui_row_preset(ui, p):
                       "Weight": 0}),
             ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
                          "MaximumSize": [50, 24],
-                         "ToolTip": "Einsetzen danach mit Build Track > 02 Nuke-Render"}),
+                         "ToolTip": "Einsetzen danach mit VFX Import > 02 Nuke-Render"}),
             ui.HGap(0, 1)]))
     return rows
 
@@ -2332,7 +2332,7 @@ def run_window(g):
         show_popup(g, "VFX Export", "Fehler: {}\n\n{}".format(exc, traceback.format_exc()))
 
 """
-VFX Build Track (wie "Build Track from Export Structure" in Nuke Studio): Nach einem Export die
+VFX Import (wie "Build Track from Export Structure" in Nuke Studio): Nach einem Export die
 Ergebnisse aus den Shot-Ordnern framegenau ueber die Originale in die Timeline legen.
 
 * Im Dialog waehlst Du die Presets (EXR Copy, Denoise, EXR Delivery), auch mehrere in einem Schritt.
@@ -2637,7 +2637,7 @@ def ask_presets(g, resolve):
                                  "Checked": pid in BUILD_DEFAULT, "Weight": 0}))
     rows.append(ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "Go", "Text": "Einsetzen"}),
                                           ui.Button({"ID": "Cancel", "Text": "Abbrechen"})]))
-    win = disp.AddWindow({"ID": "VFXBuildTrackWin", "WindowTitle": "VFX Build Track",
+    win = disp.AddWindow({"ID": "VFXBuildTrackWin", "WindowTitle": "VFX Import",
                           "Geometry": [400, 300, 460, 220]}, [ui.VGroup(rows)])
     it = win.GetItems()
     choice = {}
@@ -2659,7 +2659,7 @@ def ask_presets(g, resolve):
 
 
 def run_build_track(g, ids=None):
-    title = "VFX Build Track"
+    title = "VFX Import"
     report = Report(title, ("Eingesetzt", "Uebersprungen"))
     try:
         resolve = get_resolve(g)

@@ -28,7 +28,7 @@ SCRIPTS = {
                                            "alle Clips: Name ohne Frame-Nummern und Endung"),
     "VFX/Export.py": (["vfx_versions_core", "vfx_exportwin"], "run_window(globals())",
                       "Fenster mit allen Exporten (EXR Copy, Denoise, Nuke-Skript, Review, Delivery, Thumbnails)"),
-    "VFX/Build Track.py": (["vfx_versions_core", "vfx_exportwin", "vfx_buildtrack"], "run_build_track(globals())",
+    "VFX/Import.py": (["vfx_versions_core", "vfx_exportwin", "vfx_buildtrack"], "run_build_track(globals())",
                            "Export-Ergebnisse (Copy, Denoise, Delivery) framegenau auf <Spur>_copy/_denoise ueber das Original"),
     "VFX/Copy Cuts.py": (["vfx_versions_core", "vfx_exportwin", "vfx_copycuts"], "run_copycuts(globals())",
                          "Schnitte einer Spur auf ein langes Referenz-File uebertragen, neue Spur"),
