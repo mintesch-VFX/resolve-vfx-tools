@@ -14,7 +14,7 @@ Ergebnisse aus den Shot-Ordnern framegenau ueber die Originale in die Timeline l
 import os
 
 from vfx_versions_core import ResolveSession, Report, Media, show_popup, get_resolve, scan_dir  # BUILD:STRIP
-from vfx_exportwin import load_project_settings, preset, collect_clips, track_matches, _target, plan_nuke  # BUILD:STRIP
+from vfx_exportwin import load_project_settings, preset, collect_clips, track_matches, _target, plan_nuke, render_preset_as_nuke  # BUILD:STRIP
 
 # Preset -> Spur-Endung. Nur Presets, die Bildsequenzen in Shot-Ordner schreiben.
 BUILD_PRESETS = [("copy", "", "00 EXR Copy"), ("denoise", "_denoise", "01 Denoise"),
@@ -128,7 +128,8 @@ def place(session, pool, mpi, track, rec, off, length, first, mode):
 
 def build_render(session, settings, report):
     """Renders der Nuke-Skripte (Write aus dem Preset 02) pro Shot auf die Spur VFX legen."""
-    p = preset(settings, "nuke")
+    # Version und Spuren wie zuletzt gerendert (05 Nuke rendern), Write-Vorlage aus 02
+    p = render_preset_as_nuke(settings, preset(settings, "render"))
     clips, all_clips, scope = collect_clips(session, settings)
     tasks = plan_nuke(clips, dict(settings, _all_clips=all_clips), {"nuke": p}, lambda path: False)
     ver = p.get("nkversion") or "v01"

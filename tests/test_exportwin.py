@@ -152,7 +152,7 @@ def main():
         check(os.path.isfile(nk.target), ".nk geschrieben")
         check(i_bg.exported and i_bg.exported[0][1]["maxDimension"] == 480, "Thumbnail 480 vom BG-Clip")
         bat = [d for d in report.done if d.startswith("Hintergrund")]
-        check(bat and "1 Kopien, 3 Nuke-Jobs" in bat[0], "Batch: 1 Kopie, Denoise + ShotSetup + Render: " + str(bat))
+        check(bat and "1 Kopien, 2 Nuke-Jobs" in bat[0], "Batch: 1 Kopie, Denoise + ShotSetup, kein Render: " + str(bat))
         batfile = bat[0].split("(")[-1].rstrip(")")
         body = open(batfile, encoding="utf-8").read()
         check(body.index("robocopy") < body.index("-t "), "erst kopieren, dann Nuke")
@@ -160,7 +160,7 @@ def main():
         jobs = open(os.path.join(os.path.dirname(batfile), "nuke_jobs.json"), encoding="utf-8").read()
         import json as _json
         order = [j["type"] for j in _json.loads(jobs)["jobs"]]
-        check(order == ["denoise", "shotsetup", "render"], "Reihenfolge Denoise, ShotSetup, Render: {}".format(order))
+        check(order == ["denoise", "shotsetup"], "Reihenfolge Denoise, ShotSetup, Rendern nicht mehr dabei: {}".format(order))
         check(jobs.index('"denoise"') < jobs.index('"shotsetup"'), "Denoise vor ShotSetup (Analyze braucht Frames)")
 
         # nicht ueberschreiben
@@ -176,6 +176,24 @@ def main():
         rep2 = xw.execute(session, tasks2, dict(settings, _all_clips=all_clips), launch=False)
         check(open(nk2.target).read() != "ALT" and any("(ueberschrieben)" in d for d in rep2.done), ".nk neu geschrieben")
         os.remove(baks[0])
+
+        # 05 Nuke rendern: eigener Schritt, rendert nur vorhandene Skripte
+        rs = xw.merge_settings({"projectroot": root.replace("\\", "/"), "version": 3})
+        xw.preset(rs, "render")["on"] = True
+        rt = xw.plan(clips, dict(rs, _all_clips=all_clips))
+        check([t.extra["pid"] for t in rt] == ["render"] and rt[0].problem is None and rt[0].target == nk2.target,
+              "Render-Task fuer vorhandenes Skript")
+        rep3 = xw.execute(session, rt, dict(rs, _all_clips=all_clips), launch=False)
+        b3 = [d for d in rep3.done if d.startswith("Hintergrund")]
+        jobs3 = _json.loads(open(os.path.join(os.path.dirname(b3[0].split("(")[-1].rstrip(")")), "nuke_jobs.json"),
+                                 encoding="utf-8").read())["jobs"]
+        check([j["type"] for j in jobs3] == ["render"] and jobs3[0]["nk"] == nk2.target, "nur Render-Job: " + str(jobs3))
+        xw.preset(rs, "render")["nkversion"] = "v09"
+        rt9 = xw.plan(clips, dict(rs, _all_clips=all_clips))
+        check(rt9[0].problem and "fehlt" in rt9[0].problem, "Skript v09 fehlt: gemeldet, nichts gerendert")
+        old = xw.merge_settings({"presets": [{"id": "nuke", "nkversion": "v00", "render": True}]})
+        check(xw.preset(old, "render")["nkversion"] == "v00" and "render" not in xw.preset(old, "nuke"),
+              "alte Einstellungen: Version fuer 05 aus 02 uebernommen")
 
         # Auswahl + Spurfilter
         tl.selected = [i_vfx]

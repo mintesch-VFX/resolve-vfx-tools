@@ -35,7 +35,7 @@ from vfx_versions_core import (Media, scan_dir, identify_media, display_name, la
 # --------------------------------------------------------------------------------------
 
 DEFAULT_SETTINGS = {
-    "version": 2,
+    "version": 3,
     "projectroot": "",            # leer = alles vor \SCENES\ im Pfad des Clips
     "nuke_exe": "",               # leer = neueste C:\Program Files\Nuke17*\Nuke17*.exe
     "nuke_dir": r"G:\Meine Ablage\StockFootage\nuke_Min",
@@ -51,13 +51,15 @@ DEFAULT_SETTINGS = {
         {"id": "nuke", "name": "02 Nuke-Skript", "on": False, "tracks": "",
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk",
          "write": "{projectroot}/SCENES/{shot}/OUT/{shot}_{version}/{shot}_{version}_####.exr",
-         "nkversion": "v01", "hidden": "BG, BG_denoise", "shotsetup": True, "render": True},
+         "nkversion": "v01", "hidden": "BG, BG_denoise", "shotsetup": True},
         {"id": "review", "name": "03 Review-MOV", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-review/{clip}.mov",
          "codec": "DNxHD"},
         {"id": "delivery", "name": "04 EXR Delivery", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_delivery/{clip}/{filename}",
          "range": "full", "handles": 0},
+        {"id": "render", "name": "05 Nuke rendern", "on": False, "tracks": "",
+         "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk", "nkversion": "v01"},
         {"id": "thumbs", "name": "06 JPG Thumbnails", "on": False, "tracks": "BG",
          "path": "{projectroot}/IN/thumbnails/{shot}.jpg", "size": 480},
     ],
@@ -129,6 +131,13 @@ def merge_settings(saved):
         for p in out["presets"]:
             if p["id"] in ("copy", "denoise"):
                 p["range"] = "auto"
+    # Version 3 (15.12.2026): Rendern ist ein eigener Schritt (05 Nuke rendern), nicht mehr Teil von 02
+    if int(saved.get("version", 1) or 1) < 3:
+        nk = next(p for p in out["presets"] if p["id"] == "nuke")
+        rp = next(p for p in out["presets"] if p["id"] == "render")
+        if "render" not in by_id:
+            rp["nkversion"] = nk.get("nkversion", "v01")
+            rp["path"] = nk.get("path", rp["path"])
     out["version"] = DEFAULT_SETTINGS["version"]
     # 99 war das stille Qt-Maximum der alten Fenster-Version, kein echter Wert
     if out.get("start_frame") == 99:
@@ -345,7 +354,8 @@ class Task(object):
 
 
 KIND_LABEL = {"copy": "EXR Copy", "denoise": "Denoise", "nuke": "Nuke-Skript", "review": "Review-MOV",
-              "delivery": "EXR Delivery", "thumbs": "Thumbnail"}
+              "delivery": "EXR Delivery", "thumbs": "Thumbnail",
+              "render": "Nuke-Render"}
 
 
 def _target(template, clip, version=None):
@@ -381,6 +391,8 @@ def plan(clips, settings, exists=os.path.exists):
             tasks.append(Task(KIND_LABEL[pid], c, target, problem=problem, pid=pid, **extra))
     if "nuke" in on:
         tasks += plan_nuke(clips, settings, on, exists)
+    if "render" in on:
+        tasks += plan_render(clips, settings, on["render"], exists)
     for pid in ("review", "thumbs"):
         if pid not in on:
             continue
@@ -444,6 +456,22 @@ def read_source(c, settings, on, exists):
 
 def filename_pattern(media):
     return (os.path.join(media.dir, filename_token(media))).replace("\\", "/")
+
+
+def render_preset_as_nuke(settings, rp):
+    """02-Preset mit Pfad, Version und Spuren aus 05 (Write-Vorlage bleibt die aus 02)."""
+    return dict(preset(settings, "nuke"), path=rp.get("path", ""), nkversion=rp.get("nkversion") or "v01",
+                tracks=rp.get("tracks", ""))
+
+
+def plan_render(clips, settings, rp, exists):
+    """05 Nuke rendern: vorhandene .nk der gewaehlten Shots im Hintergrund rendern (Write_exr)."""
+    tasks = []
+    for t in plan_nuke(clips, settings, {"nuke": render_preset_as_nuke(settings, rp)}, exists):
+        problem = None if t.extra.get("exists") else (t.problem or "Nuke-Skript fehlt: " + t.target)
+        tasks.append(Task(KIND_LABEL["render"], t.clip, t.target, problem=problem, pid="render",
+                          write=t.extra.get("write"), version=t.extra.get("version")))
+    return tasks
 
 
 def plan_nuke(clips, settings, on, exists):
@@ -821,8 +849,8 @@ def write_batch(tasks, settings, workdir):
             continue
         jobs.append({"type": "shotsetup", "label": os.path.basename(t.target), "nk": t.target})
     for t in tasks:
-        # v00 rendern: nach allen ShotSetups (DasGrain-Analyse muss vorher fertig sein)
-        if t.problem or t.extra.get("pid") != "nuke" or not preset(settings, "nuke").get("render"):
+        # 05 Nuke rendern: eigener Schritt, nur vorhandene Skripte
+        if t.problem or t.extra.get("pid") != "render":
             continue
         jobs.append({"type": "render", "label": os.path.basename(t.target), "nk": t.target, "write": "Write_exr"})
     if jobs:
@@ -1132,11 +1160,16 @@ def _ui_row_preset(ui, p):
             ui.LineEdit({"ID": "hidden_nuke", "Text": p.get("hidden", ""), "Weight": 0,
                          "MinimumSize": [120, 24], "MaximumSize": [160, 24]}),
             ui.CheckBox({"ID": "shotsetup_nuke", "Text": "F3 ShotSetup im Hintergrund",
-                         "Checked": bool(p.get("shotsetup", True)), "Weight": 0}),
-            ui.CheckBox({"ID": "render_nuke", "Text": "danach rendern",
-                         "Checked": bool(p.get("render", True)), "Weight": 0,
-                         "ToolTip": "Write_exr im Hintergrund rendern, z.B. v00 zum Pruefen. "
-                                    "Einsetzen danach mit Build Track > 02 Nuke-Render"})]))
+                         "Checked": bool(p.get("shotsetup", True)), "Weight": 0})]))
+    if pid == "render":
+        rows.append(ui.HGroup({"Weight": 0}, [
+            ui.HGap(160, 0),
+            ui.Label({"Text": "rendert vorhandene Skripte (Write_exr, Pfad aus 02) im Hintergrund.  {version}",
+                      "Weight": 0}),
+            ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
+                         "MaximumSize": [50, 24],
+                         "ToolTip": "Einsetzen danach mit Build Track > 02 Nuke-Render"}),
+            ui.HGap(0, 1)]))
     return rows
 
 
@@ -1165,7 +1198,8 @@ def read_ui(items, settings):
             p["nkversion"] = items["nkversion_nuke"].Text.strip() or "v01"
             p["hidden"] = items["hidden_nuke"].Text.strip()
             p["shotsetup"] = bool(items["shotsetup_nuke"].Checked)
-            p["render"] = bool(items["render_nuke"].Checked)
+        if pid == "render":
+            p["nkversion"] = items["nkversion_render"].Text.strip() or "v01"
     return s
 
 

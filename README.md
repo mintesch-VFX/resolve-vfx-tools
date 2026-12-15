@@ -94,13 +94,16 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 |---|---|
 | 00 EXR Copy | kopiert die Frames des Schnitts plus alle Handles der Quelle (höchstens 48 je Seite) mit Originalnamen, robocopy im Hintergrund |
 | 01 Denoise | rechnet im Hintergrund in Nuke mit Deiner **Neat-Vorlage**: eine .nk mit genau einem Read, Deinem Neat-Setup und einem Write. Pfad, Frames und Ziel setzt das Skript ein, neben dem Ergebnis landet die .nk |
-| 02 Nuke-Skript | schreibt `{shot}_comp_{version}.nk` wie Nuke Studio (Reads pro Spur, HiddenOUT für die eingetragenen Spuren, AddTimeCode1, Write_exr). Danach läuft im Hintergrund Dein ShotSetup (F3) inkl. DasGrain Analyze. Reads zeigen auf die Kopie bzw. den Denoise, wenn die mitlaufen oder schon da sind. Vorhandene .nk werden nie überschrieben |
+| 02 Nuke-Skript | schreibt `{shot}_comp_{version}.nk` wie Nuke Studio (Reads pro Spur, HiddenOUT für die eingetragenen Spuren, AddTimeCode1, Write_exr). Danach läuft im Hintergrund Dein ShotSetup (F3) inkl. DasGrain Analyze. Reads zeigen auf die Kopie bzw. den Denoise, wenn die mitlaufen oder schon da sind. Vorhandene .nk nur nach Rückfrage überschrieben, vorher Sicherung `.bak_<Datum>` |
 | 03 Review-MOV | Render-Jobs in die Render Queue, DNxHD 220x oder H.264, 1920x1080 |
 | 04 EXR Delivery | kopiert die ganze Sequenz (oder den Schnitt) |
+| 05 Nuke rendern | vorhandene Skripte der Shots im Hintergrund rendern (Write_exr) |
 | 06 JPG Thumbnails | erstes Bild des Schnitts, längste Kante 480 |
 
-**Danach rendern** (Zeile 02): Nach dem ShotSetup rendert Nuke im Hintergrund jedes neue Skript über `Write_exr`
-(z.B. v00 zum Prüfen). Build Track > 02 Nuke-Render legt die Renders danach pro Shot framegenau auf die Spur VFX.
+**05 Nuke rendern** ist ein eigener Schritt: rendert die vorhandenen Skripte der gewählten Shots (Pfad und `{version}`
+in Zeile 05, z.B. v00) im Hintergrund über `Write_exr`. Fehlt ein Skript, steht es unter Übersprungen.
+Build Track > 02 Nuke-Render legt die Renders danach pro Shot framegenau auf die Spur VFX (Version aus Zeile 05).
+Gibt es beim Export von 02 schon Skripte, fragt das Fenster nach: Überschreiben (vorher `.bak_<Datum>`) oder Überspringen.
 
 Es ist immer nur ein Export aktiv: Ein Haken nimmt die anderen weg. Für ein Nuke-Skript, das auf Kopie oder Denoise zeigt,
 erst 00 EXR Copy bzw. 01 Denoise exportieren, dann 02 Nuke-Skript. Die Reads finden die Ergebnisse auf der Platte
