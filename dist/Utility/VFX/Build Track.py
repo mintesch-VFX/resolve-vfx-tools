@@ -1391,11 +1391,35 @@ import nuke
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     cfg = json.load(fh)
-for p in cfg.get("plugin_paths", []):
+import re
+import __main__
+
+
+def _add_path(p):
     if os.path.isdir(p):
         nuke.pluginAddPath(p)
         if p not in sys.path:
             sys.path.append(p)
+
+
+for p in cfg.get("plugin_paths", []):
+    _add_path(p)
+# Wie Nuke mit GUI: alle Pfade, die init.py und menu.py aus nuke_Min eintragen (relativ zu nuke_Min)
+_nd = cfg.get("nuke_dir") or ""
+for _f in ("init.py", "menu.py"):
+    try:
+        with open(os.path.join(_nd, _f), "r", encoding="utf-8", errors="replace") as fh:
+            for m in re.finditer(r"^\s*nuke\.pluginAddPath\(\s*['\"]([^'\"]+)['\"]", fh.read(), re.M):
+                _add_path(os.path.normpath(os.path.join(_nd, m.group(1))))
+    except Exception:
+        pass
+# Knob-Skripte (z.B. btn_reconAll in HiddenIN) laufen im Namensraum von __main__. Im GUI-Nuke
+# importiert menu.py diese Module dort, im Terminalmodus nicht, also hier nachholen.
+for _mod in cfg.get("main_modules", []):
+    try:
+        setattr(__main__, _mod, __import__(_mod))
+    except Exception as exc:
+        print("Modul %s nicht geladen: %s" % (_mod, exc))
 
 _toNode = nuke.toNode
 
@@ -1461,7 +1485,11 @@ def shotsetup(job):
     ShotSetup.cleanup_and_move()
     if nuke.toNode("DasGrain1") is None:
         raise RuntimeError("ShotSetup hat SETUP_FRW_04.nk nicht eingefuegt, Skript bleibt unveraendert")
-    nuke.scriptSave()
+    # scriptSave() speichert im Terminalmodus nicht zuverlaessig, deshalb ausdruecklich unter dem Pfad
+    nuke.scriptSaveAs(job["nk"], overwrite=1)
+    with open(job["nk"], "r", encoding="utf-8", errors="replace") as fh:
+        if "DasGrain1" not in fh.read():
+            raise RuntimeError("Gespeichertes Skript enthaelt kein DasGrain1")
 
 
 for job in cfg["jobs"]:
@@ -1477,6 +1505,10 @@ for job in cfg["jobs"]:
 print("")
 print("Nuke-Jobs fertig, Fehler: %d" % fails)
 '''
+
+
+# Module, die Mins menu.py in Nuke importiert und auf die Knob-Skripte im Setup zugreifen
+NUKE_MAIN_MODULES = ("nukescripts", "HiddenThings", "ShotSetup", "dcSwitch", "readwrite", "alignNodes", "outputsRGB")
 
 
 def find_nuke(settings):
@@ -1542,7 +1574,7 @@ def write_batch(tasks, settings, workdir):
     if jobs:
         nuke_dir = settings.get("nuke_dir") or ""
         cfg = {"plugin_paths": [p for p in (nuke_dir, os.path.join(nuke_dir, "Scripts")) if p],
-               "jobs": jobs}
+               "nuke_dir": nuke_dir, "main_modules": list(NUKE_MAIN_MODULES), "jobs": jobs}
         job_file = os.path.join(workdir, "nuke_jobs.json")
         runner = os.path.join(workdir, "vfx_nuke_runner.py")
         with open(job_file, "w", encoding="utf-8") as fh:
