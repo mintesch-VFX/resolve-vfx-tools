@@ -1418,7 +1418,7 @@ def nuke_script(task, settings, fps=24):
                        shot=_q(m["shot"]), track=_q(c["track"]), clip=_q(c["clip"]), i=i + 1, x=x))
         y = 386
         if (c["track"] or "").lower() in hidden:
-            out.append(HIDDEN_OUT.format(track=c["track"], x=x, y=y).rstrip("\n"))
+            out.append(HIDDEN_OUT.format(track=node_name(c["track"]), x=x, y=y).rstrip("\n"))
             y += 40
         if r["range"]:
             out.append("TimeClip {{\n time \"\"\n first {f}\n last {l}\n frame_mode \"start at\"\n frame {f}\n"
@@ -1714,6 +1714,27 @@ def merge_pieces(clips):
     return out
 
 
+def unify_shots(clips):
+    """Layer clips named <shot>_<anything> (JPT_0001_010_L1, JPT_0001_010_smoke) join the shot
+    JPT_0001_010 if another clip in the timeline has exactly that shot name."""
+    shots = set(c["shot"] for c in clips if c.get("shot"))
+    for c in clips:
+        name = c.get("shot") or ""
+        best = None
+        for s in shots:
+            if s != name and name.startswith(s) and name[len(s):len(s) + 1] in ("_", " ", "-", ".") \
+                    and (best is None or len(s) > len(best)):
+                best = s
+        if best:
+            c["shot"] = best
+    return clips
+
+
+def node_name(text):
+    """Nuke node names: letters, digits and _ only (track 'Layer 1' -> 'Layer_1')."""
+    return re.sub(r"\W", "_", str(text or "")).strip("_") or "track"
+
+
 def collect_clips(session, settings, selected_only=None):
     """Alle Videoclips (markierte, sonst ganze Timeline) mit Shot, Spur, Media."""
     tl = session.timeline
@@ -1763,7 +1784,7 @@ def collect_clips(session, settings, selected_only=None):
         except Exception:
             return id(item)
 
-    raw = [info(i) for i in all_items]
+    raw = unify_shots([info(i) for i in all_items])
     by_uid = {uid(c["item"]): c for c in raw}
     all_clips = merge_pieces(raw)
     if selected:

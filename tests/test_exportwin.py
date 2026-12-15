@@ -345,6 +345,14 @@ def main():
         else:
             os.environ["APPDATA"] = old
         shutil.rmtree(tmp2, ignore_errors=True)
+    # Layers: <shot>_<anything> joins the shot if that shot exists
+    cl = xw.unify_shots([{"shot": n} for n in ("JPT_0001_010", "JPT_0001_010_L1", "JPT_0001_010_smoke",
+                                                  "JPT_0001_0100", "smoke_fire")])
+    check([c["shot"] for c in cl] == ["JPT_0001_010", "JPT_0001_010", "JPT_0001_010", "JPT_0001_0100", "smoke_fire"],
+          "layer clips joined to the shot: " + str([c["shot"] for c in cl]))
+    check(xw.shot_for("JPT_0001_010_Layer 1", "", ["BG", "Layer 1"]) == "JPT_0001_010", "track name with a space")
+    hid = xw.HIDDEN_OUT.format(track=xw.node_name("Layer 1"), x=0, y=0)
+    check("name Layer_1_HiddenOUT" in hid, "HiddenOUT name without spaces")
     print("\n{} Fehler".format(check.failed))
     return check.failed
 
