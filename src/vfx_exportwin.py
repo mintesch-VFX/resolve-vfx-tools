@@ -380,7 +380,7 @@ def plan(clips, settings, exists=os.path.exists):
             target, problem = _target(p["path"], c)
             if c["media"] is None:
                 problem = problem or "keine Datei auf der Platte gefunden"
-            rng = source_range(c, p.get("range", "cut"), p.get("handles", 0)) if c["media"] else None
+            rng = source_range(c, p.get("range", "cut"), 0) if c["media"] else None
             extra = {"range": rng}
             if pid == "denoise":
                 tpl, prob2 = _target(p.get("template", ""), c)
@@ -434,14 +434,14 @@ def read_source(c, settings, on, exists):
         running = pid in on and track_matches(cc["track"], p.get("tracks"))
         folder = os.path.dirname(target)
         if running:
-            rng = source_range(c, p.get("range", "cut"), p.get("handles", 0))
+            rng = source_range(c, p.get("range", "cut"), 0)
             return target, rng
         if exists(folder):
             found = [m for m in scan_dir(folder) if m.is_sequence]
             if found:
                 m = found[0]
                 rng = (m.first, m.last)
-                want = source_range(c, p.get("range", "cut"), p.get("handles", 0)) if media is not None else None
+                want = source_range(c, p.get("range", "cut"), 0) if media is not None else None
                 # Liegt das Gefundene innerhalb dessen, was die Kopie liefern soll, laeuft sie evtl. noch
                 # im Hintergrund: dann den vollen Bereich nehmen statt halb kopierter Frames.
                 if want and want[0] <= m.first and m.last <= want[1]:
@@ -1132,10 +1132,7 @@ def _ui_row_preset(ui, p):
            ui.LineEdit({"ID": "path_" + pid, "Text": p["path"], "Weight": 1}),
            _pick_button(ui, "path_" + pid)]
     if "range" in p:
-        row += [ui.ComboBox({"ID": "range_" + pid, "Weight": 0, "MinimumSize": [100, 24]}),
-                ui.Label({"Text": "Handles", "Weight": 0}),
-                ui.SpinBox({"ID": "handles_" + pid, "Minimum": 0,
-                            "Maximum": 500, "Weight": 0, "MinimumSize": [60, 24]})]
+        row += [ui.ComboBox({"ID": "range_" + pid, "Weight": 0, "MinimumSize": [100, 24]})]
     if pid == "review":
         row += [ui.ComboBox({"ID": "codec_review", "Weight": 0, "MinimumSize": [100, 24]})]
     if pid == "thumbs":
@@ -1186,7 +1183,7 @@ def read_ui(items, settings):
         p["path"] = items["path_" + pid].Text.strip()
         if "range" in p:
             p["range"] = RANGES[int(items["range_" + pid].CurrentIndex)][0]
-            p["handles"] = int(items["handles_" + pid].Value)
+            p["handles"] = 0  # kein eigener Zaehler mehr: "auto" nimmt die Handles der Quelle
         if pid == "review":
             p["codec"] = list(CODECS)[int(items["codec_review"].CurrentIndex)]
         if pid == "thumbs":
@@ -1356,6 +1353,13 @@ def show_window(g):
     rows = []
     for p in settings["presets"]:
         rows += _ui_row_preset(ui, p)
+    top = ui.HGroup({"Weight": 0}, [
+        ui.HGap(0, 1),
+        ui.Label({"ID": "Source", "Text": "", "Weight": 0}),
+        ui.Button({"ID": "BtnSave", "Text": "Fuers Projekt speichern", "Weight": 0,
+                   "ToolTip": "Einstellungen nur fuer dieses Resolve-Projekt speichern"}),
+        ui.Button({"ID": "BtnSaveDefault", "Text": "Als Standard speichern", "Weight": 0,
+                   "ToolTip": "Einstellungen als Standard fuer neue Projekte speichern"})])
     general = ui.HGroup({"Weight": 0}, [
         ui.Label({"Text": "{projectroot}", "Weight": 0}),
         ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
@@ -1378,24 +1382,16 @@ def show_window(g):
     buttons = ui.HGroup({"Weight": 0}, [
         ui.Label({"ID": "Status", "Text": "", "Weight": 1}),
         ui.Button({"ID": "BtnPreview", "Text": "Vorschau", "Weight": 0}),
-        ui.Label({"ID": "Source", "Text": "", "Weight": 0}),
-        ui.Button({"ID": "BtnSave", "Text": "Fuers Projekt speichern", "Weight": 0,
-                   "ToolTip": "Einstellungen nur fuer dieses Resolve-Projekt speichern"}),
-        ui.Button({"ID": "BtnSaveDefault", "Text": "Als Standard speichern", "Weight": 0,
-                   "ToolTip": "Einstellungen als Standard fuer neue Projekte speichern"}),
         ui.Button({"ID": "BtnExport", "Text": "Exportieren", "Weight": 0}),
         ui.Button({"ID": "BtnClose", "Text": "Schliessen", "Weight": 0})])
     win_ = disp.AddWindow({"ID": "VFXExportWin", "WindowTitle": "VFX Export", "Geometry": [120, 80, 1400, 820]},
-                          [ui.VGroup([general] + rows + [tokens, tree, buttons])])
+                          [ui.VGroup([top, general] + rows + [tokens, tree, buttons])])
     items = win_.GetItems()
     # Werte erst nach Minimum/Maximum setzen: Im Konstruktor greift sonst noch das
     # Qt-Maximum 99, und 1001 bzw. 480 werden still auf 99 gekappt.
     items["start_frame"].Maximum = 100000
     items["start_frame"].Value = int(settings.get("start_frame", 1001))
     for p in settings["presets"]:
-        if "handles" in p:
-            items["handles_" + p["id"]].Maximum = 500
-            items["handles_" + p["id"]].Value = int(p.get("handles", 0))
         if p["id"] == "thumbs":
             items["size_thumbs"].Maximum = 4096
             items["size_thumbs"].Value = int(p.get("size", 480))
