@@ -837,7 +837,7 @@ import tempfile
 # --------------------------------------------------------------------------------------
 
 DEFAULT_SETTINGS = {
-    "version": 1,
+    "version": 2,
     "projectroot": "",            # leer = alles vor \SCENES\ im Pfad des Clips
     "nuke_exe": "",               # leer = neueste C:\Program Files\Nuke17*\Nuke17*.exe
     "nuke_dir": r"G:\Meine Ablage\StockFootage\nuke_Min",
@@ -845,10 +845,10 @@ DEFAULT_SETTINGS = {
     "presets": [
         {"id": "copy", "name": "00 EXR Copy", "on": False, "tracks": "BG",
          "path": "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}/{filename}",
-         "range": "cut", "handles": 0},
+         "range": "auto", "handles": 0},
         {"id": "denoise", "name": "01 Denoise", "on": False, "tracks": "BG",
          "path": "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}_denoise/{filename}",
-         "range": "cut", "handles": 8,
+         "range": "auto", "handles": 0,
          "template": "{projectroot}/NK/denoise_vorlage.nk"},
         {"id": "nuke", "name": "02 Nuke-Skript", "on": False, "tracks": "",
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk",
@@ -866,7 +866,10 @@ DEFAULT_SETTINGS = {
 }
 
 PRESET_IDS = [p["id"] for p in DEFAULT_SETTINGS["presets"]]
-RANGES = [("cut", "Schnitt"), ("full", "ganze Datei")]
+RANGES = [("auto", "Schnitt + Handles der Quelle"), ("cut", "Schnitt"), ("full", "ganze Datei")]
+# "auto": alles, was die Quelle vor und nach dem Schnitt hat, hoechstens so viele Frames je Seite
+# (Schutz bei langen Kamera-Originalen). Das Feld Handles gilt dann nicht.
+AUTO_HANDLES_MAX = 48
 CODECS = {"DNxHD": ("DNxHD 220x", "DNxHR HQX", "DNxHD"), "H.264": ("H.264", "H264")}
 GENERIC_DIRS = {"footage", "in", "out", "plates", "plate", "scenes", "exr", "dpx", "raw", "ocf", "vfx",
                 "shots", "media", "renders", "render", "comp", "nk", "denoise", "bg", "fg"}
@@ -895,6 +898,12 @@ def merge_settings(saved):
         for k, v in by_id.get(p["id"], {}).items():
             if k in p:
                 p[k] = v
+    # Version 2 (15.12.2026): Copy und Denoise nehmen automatisch die Handles der Quelle
+    if int(saved.get("version", 1) or 1) < 2:
+        for p in out["presets"]:
+            if p["id"] in ("copy", "denoise"):
+                p["range"] = "auto"
+    out["version"] = DEFAULT_SETTINGS["version"]
     # 99 war das stille Qt-Maximum der alten Fenster-Version, kein echter Wert
     if out.get("start_frame") == 99:
         out["start_frame"] = DEFAULT_SETTINGS["start_frame"]
@@ -1077,6 +1086,8 @@ def source_range(clip, mode, handles):
         return None
     if mode == "full":
         return media.first, media.last
+    if mode == "auto":
+        handles = AUTO_HANDLES_MAX
     first = media.first + int(clip["left"]) - int(handles)
     last = media.first + int(clip["left"]) + int(clip["duration"]) - 1 + int(handles)
     return max(first, media.first), min(last, media.last)
@@ -1576,6 +1587,7 @@ def merge_pieces(clips):
         if (prev is not None and key(prev) == key(c) and prev["end"] == c["start"]
                 and int(c["left"]) == int(prev["left"]) + int(prev["duration"])):
             merged = dict(prev)
+            merged["items"] = prev.get("items", [prev.get("item")]) + [c.get("item")]
             merged["end"] = c["end"]
             merged["duration"] = c["end"] - prev["start"]
             merged["pieces"] = prev.get("pieces", 1) + 1
@@ -2410,8 +2422,9 @@ VFX Build Track (wie "Build Track from Export Structure" in Nuke Studio): Nach e
 Ergebnisse aus den Shot-Ordnern framegenau ueber die Originale in die Timeline legen.
 
 * Im Dialog waehlst Du die Presets (EXR Copy, Denoise, EXR Delivery), auch mehrere in einem Schritt.
+* EXR Copy ersetzt die Clips direkt auf ihrer Spur (gleiches Material), die anderen bekommen eine eigene Spur.
 * Welche Clips: markierte, sonst alle Clips auf den Spuren des jeweiligen Presets (z.B. BG).
-* Wohin: Spur "<Spur>_copy", "<Spur>_denoise" bzw. "<Spur>_delivery". Gibt es die noch nicht, wird sie
+* Wohin (Denoise, Delivery): Spur "<Spur>_denoise" bzw. "<Spur>_delivery". Gibt es die noch nicht, wird sie
   direkt ueber der Originalspur angelegt (falls Resolve das kann, sonst ganz oben).
 * Pfad: genau der Zielpfad aus dem Preset im Fenster VFX Export (gespeicherte Einstellungen).
 * Original bleibt unveraendert, kein Relink. Das Nuke-Skript-Preset nimmt die Spuren als Reads.
@@ -2420,10 +2433,13 @@ import os
 
 
 # Preset -> Spur-Endung. Nur Presets, die Bildsequenzen in Shot-Ordner schreiben.
-BUILD_PRESETS = [("copy", "_copy", "00 EXR Copy"), ("denoise", "_denoise", "01 Denoise"),
+BUILD_PRESETS = [("copy", "", "00 EXR Copy"), ("denoise", "_denoise", "01 Denoise"),
                  ("delivery", "_delivery", "04 EXR Delivery")]
-BUILD_SUFFIXES = tuple(s for _p, s, _l in BUILD_PRESETS)
+BUILD_SUFFIXES = tuple(s for _p, s, _l in BUILD_PRESETS if s) + ("_copy",)
 BUILD_DEFAULT = ("copy", "denoise")
+# Diese Presets ersetzen die Clips auf der Originalspur (gleiches Material, nur an anderem Ort),
+# statt eine eigene Spur anzulegen. Zerschnittene Clips bleiben zerschnitten.
+REPLACE_PRESETS = ("copy",)
 
 
 def export_media(target, media):
@@ -2556,6 +2572,12 @@ def build_track(session, settings, pid, report):
         if problem:
             report.skipped.append("{} {}: {}".format(label_p, label, problem))
             continue
+        if pid in REPLACE_PRESETS:
+            if os.path.normcase(os.path.normpath(c["media"].dir)) == os.path.normcase(os.path.normpath(dn.dir)):
+                report.skipped.append("{}: ist schon die Kopie".format(label))
+                continue
+            mode = replace_with(session, c, dn, mode, label, report)
+            continue
         name = (c["track"] or "V{}".format(c["track_index"])) + suffix
         if name not in tracks:
             before = tl.GetTrackCount("video") or 0
@@ -2585,6 +2607,53 @@ def build_track(session, settings, pid, report):
         report.done.append("{} -> {} ({} Frames)".format(label, name, span[1]))
 
 
+def _piece(item):
+    start = int(item.GetStart())
+    return start, int(round(item.GetDuration())), int(round(item.GetLeftOffset() or 0))
+
+
+def replace_with(session, c, dn, mode, label, report):
+    """Jedes Stueck des Clips auf seiner Spur durch dasselbe Stueck der Kopie ersetzen."""
+    tl = session.timeline
+    items = [i for i in (c.get("items") or [c["item"]]) if i is not None]
+    try:
+        track = int(items[0].GetTrackTypeAndIndex()[1])
+    except Exception:
+        track = c["track_index"]
+    if session._is_locked(items[0]):
+        report.skipped.append("{}: Spur gesperrt".format(label))
+        return mode
+    mpi_new = session.find_or_import(dn)
+    src_first = c["media"].first
+    for it in items:
+        rec, length, left = _piece(it)
+        name = it.GetName()
+        off = src_first + left - dn.first
+        if off < 0 or off + length - 1 > dn.last - dn.first:
+            report.skipped.append("{}: Kopie deckt das Stueck ab {} nicht ab".format(label, rec))
+            continue
+        mpi_old = session.current_mpi(it)
+        tl.DeleteClips([it], False)
+        new, mode = place(session, session.pool, mpi_new, track, rec, off, length, dn.first, mode)
+        if new is None:
+            # Zurueck zum Original, damit nichts verloren geht
+            back, _m = place(session, session.pool, mpi_old, track, rec, left, length, src_first, None)
+            if back is not None:
+                try:
+                    back.SetName(name)
+                except Exception:
+                    pass
+            report.errors.append("{}: Ersetzen fehlgeschlagen{}".format(
+                label, ", Original wieder eingesetzt" if back is not None else ", ACHTUNG Original fehlt bei " + str(rec)))
+            continue
+        try:
+            new.SetName(name)
+        except Exception:
+            pass
+        report.done.append("{} ersetzt durch Kopie ({} Frames)".format(label, length))
+    return mode
+
+
 def ask_presets(g, resolve):
     """Kleiner Dialog: welche Presets einsetzen. Liefert Liste der IDs oder None."""
     fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
@@ -2592,7 +2661,8 @@ def ask_presets(g, resolve):
     disp = g["bmd"].UIDispatcher(ui)
     rows = [ui.Label({"Text": "Ergebnisse dieser Exporte ueber die Originale legen:", "Weight": 0})]
     for pid, sfx, lab in BUILD_PRESETS:
-        rows.append(ui.CheckBox({"ID": "bt_" + pid, "Text": "{}   (Spur <Spur>{})".format(lab, sfx),
+        hint = "ersetzt die Clips auf ihrer Spur" if pid in REPLACE_PRESETS else "Spur <Spur>{}".format(sfx)
+        rows.append(ui.CheckBox({"ID": "bt_" + pid, "Text": "{}   ({})".format(lab, hint),
                                  "Checked": pid in BUILD_DEFAULT, "Weight": 0}))
     rows.append(ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "Go", "Text": "Einsetzen"}),
                                           ui.Button({"ID": "Cancel", "Text": "Abbrechen"})]))

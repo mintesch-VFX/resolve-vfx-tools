@@ -127,13 +127,13 @@ def main():
         dp.build_track(session, settings, "denoise", rep)
         check(len(tl.tracks) == 2 and any("Ordner fehlt" in s for s in rep.skipped), "ohne Denoise: keine Spur, Hinweis")
 
-        # Copy und Denoise in einem Schritt, zwei Quellspuren (BG, FG): Spurindizes rutschen mit
+        # Copy und Denoise in einem Schritt: Copy ersetzt auf der Originalspur, zerschnittene Clips bleiben zerschnitten
         shutil.rmtree(tmp)
         os.makedirs(tmp)
         session, settings, tl, pool, i_bg, i_vfx = scenario(tmp, True)
         root = os.path.join(tmp, "JACKPOT")
         cp_dir = os.path.join(root, "SCENES", "JPT_0016_010", "FOOTAGE", "JPT_0016_010_BG")
-        tv.touch_seq(cp_dir, "A001C003_250820_R1AB.", ".exr", 1001, 1128)
+        tv.touch_seq(cp_dir, "A001C003_250820_R1AB.", ".exr", 986, 1143)
         fg_dir = os.path.join(root, "SCENES", "JPT_0016_010", "FOOTAGE", "JPT_0016_010_FG")
         tv.touch_seq(fg_dir, "A001C003_250820_R1AB.", ".exr", 1001, 1128)
         m_cam = i_bg.mpi
@@ -141,22 +141,31 @@ def main():
         cp2 = os.path.join(root, "SCENES", "JPT_0016_020", "FOOTAGE", "JPT_0016_020_BG")
         tv.touch_seq(cp2, "A001C003_250820_R1AB.", ".exr", 1026, 1045)
         i_bg2 = tw.Item("JPT_0016_020_BG", m_cam, 40, 20, 86528, 1)
-        tl.tracks = {1: [i_bg, i_bg2], 2: [i_fg], 3: [i_vfx]}
+        # BG von JPT_0016_010 mit Blade in zwei Stuecke geschnitten, Quelle laeuft durch
+        i_bg_a = tw.Item("JPT_0016_010_BG", m_cam, 15, 60, 86400, 1)
+        i_bg_b = tw.Item("JPT_0016_010_BG", m_cam, 75, 68, 86460, 1)
+        tl.tracks = {1: [i_bg_a, i_bg_b, i_bg2], 2: [i_fg], 3: [i_vfx]}
         i_vfx.track = 3
         tl.names = {1: "BG", 2: "FG", 3: "VFX"}
         dp.preset(settings, "copy")["tracks"] = "BG, FG"
         rep = dp.Report("t", ("a", "b"))
         for pid in ("copy", "denoise"):
             dp.build_track(session, settings, pid, rep)
+        print(rep.text())
         order = [tl.names[i] for i in sorted(tl.names)]
-        check(order == ["BG", "BG_denoise", "BG_copy", "FG", "FG_copy", "VFX"], "Spuren: {}".format(order))
-        check([len(tl.tracks[i]) for i in sorted(tl.tracks)] == [2, 1, 2, 1, 1, 1],
-              "BG_copy hat beide Clips, auch mit anderer erster Frame-Nummer: {}".format(
-                  [len(tl.tracks[i]) for i in sorted(tl.tracks)]))
-        fgc = tl.tracks[order.index("FG_copy") + 1][0]
-        check(fgc.name == "JPT_0016_010_FG_copy" and fgc.GetMediaPoolItem().first + fgc.left == 1001,
-              "FG_copy framegenau ueber FG")
+        check(order == ["BG", "BG_denoise", "FG", "VFX"], "Copy ohne eigene Spur, Denoise ueber BG: {}".format(order))
+        bg = sorted(tl.tracks[1], key=lambda i: i.start)
+        check([(i.start, i.dur) for i in bg] == [(86400, 60), (86460, 68), (86528, 20)], "Stuecke bleiben an Ort und Stelle")
+        check(all(cp_dir in i.GetMediaPoolItem().dir or cp2 in i.GetMediaPoolItem().dir for i in bg),
+              "alle BG-Stuecke zeigen auf die Kopie")
+        check([i.GetMediaPoolItem().first + i.left for i in bg] == [1001, 1061, 1026], "framegenau wie vorher")
+        check(bg[0].name == "JPT_0016_010_BG", "Clipname bleibt")
+        fg = tl.tracks[3][0]
+        check(fg_dir in fg.GetMediaPoolItem().dir and fg.GetMediaPoolItem().first + fg.left == 1001, "FG ersetzt")
         check(not rep.errors, "keine Fehler: " + str(rep.errors))
+        rep = dp.Report("t", ("a", "b"))
+        dp.build_track(session, settings, "copy", rep)
+        check(not rep.done and any("schon die Kopie" in x for x in rep.skipped), "zweimal: nichts doppelt ersetzt")
 
         # Denoise zu kurz
         m = dp.Media(os.path.join(tmp, "x"), "a.", ".exr", frames=list(range(1005, 1100)), pad=4)

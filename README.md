@@ -88,7 +88,7 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 
 | Zeile | macht |
 |---|---|
-| 00 EXR Copy | kopiert die Frames des Schnitts (plus Handles) mit Originalnamen, robocopy im Hintergrund |
+| 00 EXR Copy | kopiert die Frames des Schnitts plus alle Handles der Quelle (höchstens 48 je Seite) mit Originalnamen, robocopy im Hintergrund |
 | 01 Denoise | rechnet im Hintergrund in Nuke mit Deiner **Neat-Vorlage**: eine .nk mit genau einem Read, Deinem Neat-Setup und einem Write. Pfad, Frames und Ziel setzt das Skript ein, neben dem Ergebnis landet die .nk |
 | 02 Nuke-Skript | schreibt `{shot}_comp_{version}.nk` wie Nuke Studio (Reads pro Spur, HiddenOUT für die eingetragenen Spuren, AddTimeCode1, Write_exr). Danach läuft im Hintergrund Dein ShotSetup (F3) inkl. DasGrain Analyze. Reads zeigen auf die Kopie bzw. den Denoise, wenn die mitlaufen oder schon da sind. Vorhandene .nk werden nie überschrieben |
 | 03 Review-MOV | Render-Jobs in die Render Queue, DNxHD 220x oder H.264, 1920x1080 |
@@ -168,8 +168,9 @@ Falls die Skripte dort nicht auftauchen: Das VFX Panel hat alle Tools als Button
 Wie „Build Track from Export Structure“ in Nuke Studio. Nach dem Export: **VFX Build Track** (auch im VFX Panel)
 fragt in einem kleinen Dialog, welche Exporte eingesetzt werden sollen: 00 EXR Copy, 01 Denoise, 04 EXR Delivery,
 auch mehrere in einem Schritt (Standard: Copy und Denoise). Pro Preset nimmt es die markierten Clips, sonst alle
-Clips auf den Spuren des Presets, sucht die Sequenz im Zielordner des Presets und legt sie an dieselbe Stelle mit
-demselben Bildbereich auf `<Spur>_copy`, `<Spur>_denoise` bzw. `<Spur>_delivery`. Fehlt die Spur, wird sie direkt
+Clips auf den Spuren des Presets, und sucht die Sequenz im Zielordner des Presets. **EXR Copy ersetzt** die Clips direkt
+auf ihrer Spur (gleiches Material, zerschnittene Stücke bleiben zerschnitten, Name bleibt). Denoise und Delivery
+kommen framegenau auf `<Spur>_denoise` bzw. `<Spur>_delivery`. Fehlt die Spur, wird sie direkt
 über der Originalspur eingefügt (sonst ganz oben, steht im Bericht). Das Original bleibt, kein Relink.
 Schon belegte Stellen, fehlende Ordner und zu kurze Bereiche stehen im Bericht.
 Die Sequenzen landen im Media Pool unter `VFX Versions/<Shot>`.

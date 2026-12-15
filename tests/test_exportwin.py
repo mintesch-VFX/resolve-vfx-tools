@@ -107,18 +107,18 @@ def main():
         cp = next(t for t in tasks if t.extra["pid"] == "copy")
         check(cp.target.endswith("SCENES/JPT_0016_010/FOOTAGE/JPT_0016_010_BG/A001C003_250820_R1AB.%04d.exr"),
               "Copy-Ziel wie 00_EXR_copy: " + cp.target)
-        check(cp.extra["range"] == (1001, 1128), "Copy: nur Schnitt, keine Handles")
+        check(cp.extra["range"] == (986, 1143), "Copy: Schnitt plus alle 15 Handles der Quelle")
         dn = next(t for t in tasks if t.extra["pid"] == "denoise")
-        check(dn.extra["range"] == (993, 1136) and "_BG_denoise/" in dn.target, "Denoise: Schnitt +8 Handles, Ordner _BG_denoise")
+        check(dn.extra["range"] == (986, 1143) and "_BG_denoise/" in dn.target, "Denoise: Handles der Quelle, Ordner _BG_denoise")
         check(dn.problem is None, "Denoise-Vorlage gefunden")
         nk = next(t for t in tasks if t.extra["pid"] == "nuke")
         check(nk.target.endswith("SCENES/JPT_0016_010/NK/JPT_0016_010_comp_v01.nk"), "nk-Name wie Preset 02")
         check([r["clip"]["track"] for r in nk.extra["reads"]] == ["VFX", "BG", "BG_denoise"], "Reads oben nach unten")
         reads = {r["clip"]["track"]: r for r in nk.extra["reads"]}
         check(reads["BG"]["path"].endswith("FOOTAGE/JPT_0016_010_BG/A001C003_250820_R1AB.%04d.exr")
-              and reads["BG"]["range"] == (1001, 1128), "BG-Read zeigt auf die Kopie")
+              and reads["BG"]["range"] == (986, 1143), "BG-Read zeigt auf die Kopie mit Handles")
         check("FOOTAGE/JPT_0016_010_BG_denoise/" in reads["BG_denoise"]["path"]
-              and reads["BG_denoise"]["range"] == (993, 1136), "BG_denoise-Read zeigt auf den Denoise")
+              and reads["BG_denoise"]["range"] == (986, 1143), "BG_denoise-Read zeigt auf den Denoise")
         check(reads["VFX"]["path"].endswith("OUT/JPT_0016_010_v03/JPT_0016_010_v03_%04d.exr"), "VFX-Read Original")
 
         # Nur Nuke-Skript, Kopie liegt halb auf der Platte (laeuft noch): voller Bereich
@@ -128,7 +128,7 @@ def main():
         xw.preset(solo, "nuke")["on"] = True
         nk2 = next(t for t in xw.plan(clips, dict(solo, _all_clips=all_clips)) if t.extra["pid"] == "nuke")
         bg2 = next(r for r in nk2.extra["reads"] if r["clip"]["track"] == "BG")
-        check(bg2["path"].endswith("FOOTAGE/JPT_0016_010_BG/A001C003_250820_R1AB.%04d.exr") and bg2["range"] == (1001, 1128),
+        check(bg2["path"].endswith("FOOTAGE/JPT_0016_010_BG/A001C003_250820_R1AB.%04d.exr") and bg2["range"] == (986, 1143),
               "Nuke allein: Read auf halb fertige Kopie mit vollem Bereich ({})".format(bg2["range"]))
         shutil.rmtree(half)
 
@@ -142,9 +142,9 @@ def main():
               "Write wie Preset 02 (DWAA 150)")
         # Frame-Zuordnung: Quelle 1001 liegt auf 1001
         bg_block = text.split("FOOTAGE/JPT_0016_010_BG/")[1].split("}")[0]
-        check("frame 1001" in bg_block and "first 1001" in bg_block, "BG-Kopie 1001-1128 startet bei 1001")
+        check("frame 986" in bg_block and "first 986" in bg_block, "BG-Kopie 986-1143: Quelle 1001 liegt auf 1001")
         dn_block = text.split("FOOTAGE/JPT_0016_010_BG_denoise/")[1].split("}")[0]
-        check("frame 993" in dn_block, "Denoise ab 993 startet bei 993 (Quelle 1001 = 1001)")
+        check("frame 986" in dn_block, "Denoise ab 986: Quelle 1001 liegt auf 1001")
         check("startcode 00:00:41:02" in text and 'format "6560 3100 0 0 6560 3100 1 "' in text, "Timecode und Format")
 
         # Ausfuehren: .nk schreiben, Thumbnail, Batch
@@ -285,6 +285,12 @@ def main():
     check(xw.only_one_on(st) == "copy" and [p["id"] for p in st["presets"] if p["on"]] == ["copy"],
           "nur ein Export aktiv (alte Einstellung mit mehreren: der erste bleibt)")
     check(xw.only_one_on(st, "review") == "review" and sum(p["on"] for p in st["presets"]) == 1, "Wechsel auf Review")
+    m = xw.merge_settings({"version": 1, "presets": [{"id": "copy", "range": "cut", "handles": 0},
+                                                      {"id": "denoise", "range": "cut", "handles": 8}]})
+    check(xw.preset(m, "copy")["range"] == "auto" and xw.preset(m, "denoise")["range"] == "auto",
+          "alte Einstellungen: Copy und Denoise auf Handles der Quelle umgestellt")
+    long = {"media": xw.Media("d", "a.", ".exr", frames=list(range(1, 5001)), pad=4), "left": 2000, "duration": 100}
+    check(xw.source_range(long, "auto", 0) == (2001 - 48, 2100 + 48), "langes Kamera-Original: hoechstens 48 Handles")
     print("\n{} Fehler".format(check.failed))
     return check.failed
 

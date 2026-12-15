@@ -837,7 +837,7 @@ import tempfile
 # --------------------------------------------------------------------------------------
 
 DEFAULT_SETTINGS = {
-    "version": 1,
+    "version": 2,
     "projectroot": "",            # leer = alles vor \SCENES\ im Pfad des Clips
     "nuke_exe": "",               # leer = neueste C:\Program Files\Nuke17*\Nuke17*.exe
     "nuke_dir": r"G:\Meine Ablage\StockFootage\nuke_Min",
@@ -845,10 +845,10 @@ DEFAULT_SETTINGS = {
     "presets": [
         {"id": "copy", "name": "00 EXR Copy", "on": False, "tracks": "BG",
          "path": "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}/{filename}",
-         "range": "cut", "handles": 0},
+         "range": "auto", "handles": 0},
         {"id": "denoise", "name": "01 Denoise", "on": False, "tracks": "BG",
          "path": "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}_denoise/{filename}",
-         "range": "cut", "handles": 8,
+         "range": "auto", "handles": 0,
          "template": "{projectroot}/NK/denoise_vorlage.nk"},
         {"id": "nuke", "name": "02 Nuke-Skript", "on": False, "tracks": "",
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk",
@@ -866,7 +866,10 @@ DEFAULT_SETTINGS = {
 }
 
 PRESET_IDS = [p["id"] for p in DEFAULT_SETTINGS["presets"]]
-RANGES = [("cut", "Schnitt"), ("full", "ganze Datei")]
+RANGES = [("auto", "Schnitt + Handles der Quelle"), ("cut", "Schnitt"), ("full", "ganze Datei")]
+# "auto": alles, was die Quelle vor und nach dem Schnitt hat, hoechstens so viele Frames je Seite
+# (Schutz bei langen Kamera-Originalen). Das Feld Handles gilt dann nicht.
+AUTO_HANDLES_MAX = 48
 CODECS = {"DNxHD": ("DNxHD 220x", "DNxHR HQX", "DNxHD"), "H.264": ("H.264", "H264")}
 GENERIC_DIRS = {"footage", "in", "out", "plates", "plate", "scenes", "exr", "dpx", "raw", "ocf", "vfx",
                 "shots", "media", "renders", "render", "comp", "nk", "denoise", "bg", "fg"}
@@ -895,6 +898,12 @@ def merge_settings(saved):
         for k, v in by_id.get(p["id"], {}).items():
             if k in p:
                 p[k] = v
+    # Version 2 (15.12.2026): Copy und Denoise nehmen automatisch die Handles der Quelle
+    if int(saved.get("version", 1) or 1) < 2:
+        for p in out["presets"]:
+            if p["id"] in ("copy", "denoise"):
+                p["range"] = "auto"
+    out["version"] = DEFAULT_SETTINGS["version"]
     # 99 war das stille Qt-Maximum der alten Fenster-Version, kein echter Wert
     if out.get("start_frame") == 99:
         out["start_frame"] = DEFAULT_SETTINGS["start_frame"]
@@ -1077,6 +1086,8 @@ def source_range(clip, mode, handles):
         return None
     if mode == "full":
         return media.first, media.last
+    if mode == "auto":
+        handles = AUTO_HANDLES_MAX
     first = media.first + int(clip["left"]) - int(handles)
     last = media.first + int(clip["left"]) + int(clip["duration"]) - 1 + int(handles)
     return max(first, media.first), min(last, media.last)
@@ -1576,6 +1587,7 @@ def merge_pieces(clips):
         if (prev is not None and key(prev) == key(c) and prev["end"] == c["start"]
                 and int(c["left"]) == int(prev["left"]) + int(prev["duration"])):
             merged = dict(prev)
+            merged["items"] = prev.get("items", [prev.get("item")]) + [c.get("item")]
             merged["end"] = c["end"]
             merged["duration"] = c["end"] - prev["start"]
             merged["pieces"] = prev.get("pieces", 1) + 1
