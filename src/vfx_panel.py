@@ -57,6 +57,38 @@ PANEL_GROUPS = [
 ]
 
 
+# Aktion -> installiertes Menue-Skript. Das Panel fuehrt bei jedem Klick die Datei frisch aus,
+# damit ein Update der Skripte sofort greift, ohne das Panel neu zu oeffnen.
+ACTION_SCRIPTS = {
+    "up": "VFX Version Up.py", "down": "VFX Version Down.py", "latest": "VFX Version Latest.py",
+    "latest_all": "VFX Version Latest (ganze Timeline).py", "status_all": "VFX Version Status (ganze Timeline).py",
+    "wipe": "VFX Wipe an-aus.py", "names": "VFX Clipnamen (ganze Timeline).py", "export": "VFX Export.py",
+    "copycuts": "VFX Copy Cuts.py", "color_apply": "VFX Farbe Setup.py", "color_show": "VFX Farbe anzeigen.py",
+    "color_save": "VFX Farbe als Standard speichern.py",
+}
+HOST_GLOBALS = ("resolve", "fusion", "fu", "bmd", "app", "comp", "composition", "__builtins__")
+
+
+def script_dir(g):
+    here = g.get("__file__")
+    if here and os.path.isfile(here):
+        return os.path.dirname(os.path.abspath(here))
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "Blackmagic Design", "DaVinci Resolve", "Support", "Fusion", "Scripts", "Utility")
+
+
+def run_installed(g, bid, fallback):
+    """Installiertes Skript frisch ausfuehren, sonst die eingebaute Fassung."""
+    path = os.path.join(script_dir(g), ACTION_SCRIPTS.get(bid, ""))
+    if not ACTION_SCRIPTS.get(bid) or not os.path.isfile(path):
+        return fallback(g)
+    with open(path, "r", encoding="utf-8") as fh:
+        code = compile(fh.read(), path, "exec")
+    env = dict((k, g[k]) for k in HOST_GLOBALS if k in g)
+    env.update({"__name__": "__main__", "__file__": path})
+    exec(code, env)
+
+
 def panel_actions():
     return {
         "up": lambda g: run(g, "up", "auto"),
@@ -392,7 +424,7 @@ def show_panel(g):
             items["Status"].Text = label + " ..."
             panel_log("Aktion " + bid)
             try:
-                actions[bid](g)
+                run_installed(g, bid, actions[bid])
                 items["Status"].Text = "{}: fertig ({})".format(label, time.strftime("%H:%M"))
             except Exception as exc:
                 import traceback

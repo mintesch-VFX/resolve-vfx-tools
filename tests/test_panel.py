@@ -172,6 +172,18 @@ def main():
         check(os.path.isfile(vp.panel_settings_file()), "Position gespeichert")
         check(not disp.win.shown, "Panel nach Schliessen weg")
         check("WindowStaysOnTopHint" in disp.win.props.get("WindowFlags", {}), "Panel bleibt im Vordergrund")
+        # Installiertes Skript wird frisch ausgefuehrt (Update greift ohne Panel-Neustart)
+        sdir = os.path.join(tmp, "Utility")
+        os.makedirs(sdir)
+        with open(os.path.join(sdir, "VFX Export.py"), "w", encoding="utf-8") as fh:
+            fh.write("globals()['resolve'].ran = 'neu'\n")
+        open(os.path.join(sdir, "VFX Panel.py"), "w").close()
+        g2 = {"resolve": Obj(), "bmd": 1, "__file__": os.path.join(sdir, "VFX Panel.py"), "run_panel": 1}
+        vp.run_installed(g2, "export", lambda g: None)
+        check(getattr(g2["resolve"], "ran", "") == "neu", "Export: installierte Datei frisch ausgefuehrt")
+        hit = []
+        vp.run_installed(g2, "up", lambda g: hit.append(1))
+        check(hit == [1], "fehlt die Datei: eingebaute Fassung")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("\n{} Fehler".format(check.failed))
