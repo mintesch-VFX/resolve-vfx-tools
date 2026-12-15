@@ -9,7 +9,7 @@ OUT = os.path.join(HERE, "dist", "Utility")
 
 # Dateiname: (Module, Aufruf, Beschreibung)
 SCRIPTS = {
-    "VFX Panel.py": (["vfx_versions_core", "vfx_exportwin", "vfx_copycuts", "vfx_color", "vfx_buildtrack", "vfx_panel"],
+    "VFX Panel.py": (["vfx_versions_core", "vfx_exportwin", "vfx_copycuts", "vfx_color", "vfx_buildtrack", "vfx_prepare", "vfx_panel"],
                      "run_panel(globals())",
                      "floating panel with buttons for all VFX tools, live info for the clip under the playhead"),
     "VFX/Version Up.py": (["vfx_versions_core"], "run(globals(), 'up', 'auto')",
@@ -30,6 +30,8 @@ SCRIPTS = {
                       "window with all exports (EXR Copy, Denoise, Nuke Script, Review, Delivery, Nuke Render, Thumbnails)"),
     "VFX/Import.py": (["vfx_versions_core", "vfx_exportwin", "vfx_buildtrack"], "run_build_track(globals())",
                       "export results (Copy, Denoise, Nuke Render, Delivery) frame accurate into the timeline"),
+    "VFX/Prepare Shots.py": (["vfx_versions_core", "vfx_exportwin", "vfx_buildtrack", "vfx_prepare"], "run_prepare(globals())",
+                             "scan the timeline, fix names, run Copy, Denoise, Nuke scripts and render in one go"),
     "VFX/Copy Cuts.py": (["vfx_versions_core", "vfx_exportwin", "vfx_copycuts"], "run_copycuts(globals())",
                          "transfer the cuts of one track onto a long reference file, new track"),
     "VFX/Color Setup.py": (["vfx_versions_core", "vfx_color"], "run_color(globals(), 'apply')",

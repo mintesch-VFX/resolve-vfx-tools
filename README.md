@@ -15,6 +15,7 @@ Only **VFX Panel** sits directly in the menu, all other scripts are in the **VFX
 | VFX > Version Latest (whole timeline) | all video tracks |
 | VFX > Version Status (whole timeline) | only shows which clips are outdated, changes nothing |
 | VFX > Wipe on-off, Clip Names (whole timeline) | see below |
+| VFX > **Prepare Shots** | scan table of all shots with warnings, rename clips, then Copy, Denoise, Nuke scripts and render in one run (see below) |
 | VFX > **Export** | window with all exports, paths editable with tokens (see below) |
 | VFX > **Import** | puts export results (Copy, Denoise, Nuke Render, Delivery) frame accurate into the timeline |
 | VFX > **Copy Cuts** | transfers the cuts of one track onto a long reference file (like Copy Cuts in Nuke Studio) |
@@ -75,6 +76,21 @@ All tools find the shot from the **timeline clip name** (the name Resolve shows 
 
 Like Nuke Studio, all clips with the same shot name belong to one shot, whatever track they are on.
 VFX Import names denoise and delivery clips `<clip>_denoise` / `<clip>_delivery`, copies keep the original name.
+
+## VFX Prepare Shots
+
+One window on top of the single tools (they all stay as they are, for single shots or steps by hand).
+
+1. **Scan:** lists every clip of the selection (otherwise the whole timeline) with shot, track, role
+   (plate = on the Copy tracks, vfx = has a version, layer, denoise), format, cut, available handles
+   (capped at 48) and warnings: file not found, frames missing, cut longer than the file, no handles,
+   clip forms its own shot (name does not match), layer track not in the Copy tracks, VFX without plate, movie source.
+2. **Fix:** click a row, enter the new clip name (suggested `<shot>_<track>`), "Rename in timeline", the table rescans.
+3. **Run:** the checked steps (00 Copy plates, 01 Denoise, 02 Nuke scripts, 03 Render Nuke scripts) run as one chain in the
+   background: copies first, then denoise, ShotSetup, render. The render takes the script version written in this run.
+   Existing scripts are kept (and rendered) unless "overwrite existing Nuke scripts" is checked (backup `.bak_<date>`).
+   Paths, tracks and versions come from the VFX Export settings of the project.
+4. **Import results:** same as VFX Import (copies, denoise, Nuke renders into the timeline), once the background is done.
 
 ## VFX Export window
 

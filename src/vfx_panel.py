@@ -20,6 +20,7 @@ from vfx_exportwin import run_window  # BUILD:STRIP
 from vfx_copycuts import run_copycuts  # BUILD:STRIP
 from vfx_color import run_color  # BUILD:STRIP
 from vfx_buildtrack import run_build_track  # BUILD:STRIP
+from vfx_prepare import run_prepare  # BUILD:STRIP
 
 # --------------------------------------------------------------------------------------
 # Einstellungen
@@ -47,6 +48,7 @@ PANEL_GROUPS = [
         ("names", "Clip names whole timeline", "Name timeline clips like Nuke Studio"),
     ]),
     ("Export", [
+        ("prepare", "Prepare Shots ...", "Scan the timeline, fix names, run Copy, Denoise, Nuke scripts and render in one go"),
         ("export", "VFX Export ...", "Window with all exports (EXR Copy, Denoise, Nuke Script, Review, Delivery, Nuke Render)"),
         ("build_track", "VFX Import ...", "Put export results (Copy, Denoise, Nuke Render, Delivery) from the shot folders into the timeline"),
         ("copycuts", "Copy Cuts ...", "Transfer the cuts of one track onto a long reference file"),
@@ -65,7 +67,7 @@ ACTION_SCRIPTS = {
     "up": "VFX/Version Up.py", "down": "VFX/Version Down.py", "latest": "VFX/Version Latest.py",
     "latest_all": "VFX/Version Latest (whole timeline).py", "status_all": "VFX/Version Status (whole timeline).py",
     "wipe": "VFX/Wipe on-off.py", "names": "VFX/Clip Names (whole timeline).py", "export": "VFX/Export.py",
-    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Import.py", "color_apply": "VFX/Color Setup.py",
+    "copycuts": "VFX/Copy Cuts.py", "build_track": "VFX/Import.py", "prepare": "VFX/Prepare Shots.py", "color_apply": "VFX/Color Setup.py",
     "color_show": "VFX/Color Show.py", "color_save": "VFX/Color Save as Default.py",
 }
 HOST_GLOBALS = ("resolve", "fusion", "fu", "bmd", "app", "comp", "composition", "__builtins__")
@@ -103,6 +105,7 @@ def panel_actions():
         "export": run_window,
         "copycuts": run_copycuts,
         "build_track": run_build_track,
+        "prepare": run_prepare,
         "color_apply": lambda g: run_color(g, "apply"),
         "color_show": lambda g: run_color(g, "show"),
         "color_save": lambda g: run_color(g, "save"),
