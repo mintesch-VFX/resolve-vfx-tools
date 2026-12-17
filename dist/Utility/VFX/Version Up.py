@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-# VFX Export EXR Delivery
-# Wirkt auf: markierte Clips, sonst alle VFX-Clips der Timeline
-# Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
+# Version Up
+# Acts on: selected clips, otherwise the clip under the playhead
+# Generated from src/, edit there and run build.py.
 """
 VFX Versions fuer DaVinci Resolve Studio (getestet gegen API-Doku 21.1.2)
 
@@ -338,13 +338,13 @@ def compute_extents(old_media, new_media, left_offset, duration):
     problem = None
     if new_media.is_sequence:
         if start < 0 or end > new_media.length - 1:
-            problem = "neue Version deckt den Schnitt nicht ab (braucht {}-{}, hat {}-{})".format(
+            problem = "new version does not cover the cut (needs {}-{}, has {}-{})".format(
                 new_media.first + start, new_media.first + end, new_media.first, new_media.last)
         else:
             gaps = [f for f in new_media.missing
                     if new_media.first + start <= f <= new_media.first + end]
             if gaps:
-                problem = "{} fehlende Frames im Schnittbereich (z.B. {})".format(len(gaps), gaps[0])
+                problem = "{} missing frames in the cut range (e.g. {})".format(len(gaps), gaps[0])
     return start, end, problem
 
 
@@ -353,7 +353,7 @@ def compute_extents(old_media, new_media, left_offset, duration):
 # --------------------------------------------------------------------------------------
 
 class Report(object):
-    def __init__(self, title, headings=("Geaendert", "Uebersprungen")):
+    def __init__(self, title, headings=("Changed", "Skipped")):
         self.title = title
         self.headings = headings
         self.info = []
@@ -370,10 +370,10 @@ class Report(object):
             lines.append("{} ({}):".format(self.headings[1], len(self.skipped)))
             lines += ["  " + s for s in self.skipped]
         if self.errors:
-            lines.append("Fehler ({}):".format(len(self.errors)))
+            lines.append("Errors ({}):".format(len(self.errors)))
             lines += ["  " + s for s in self.errors]
         if not (self.done or self.skipped or self.errors):
-            lines.append("Keine VFX-Clips gefunden. Clip unter dem Playhead oder Clips markieren.")
+            lines.append("No VFX clips found. Put the playhead on a clip or select clips.")
         return "\n".join(lines)
 
 
@@ -382,10 +382,10 @@ class ResolveSession(object):
         self.resolve = resolve
         self.project = resolve.GetProjectManager().GetCurrentProject()
         if not self.project:
-            raise RuntimeError("Kein Projekt offen.")
+            raise RuntimeError("No project open.")
         self.timeline = self.project.GetCurrentTimeline()
         if not self.timeline:
-            raise RuntimeError("Keine Timeline offen.")
+            raise RuntimeError("No timeline open.")
         self.pool = self.project.GetMediaPool()
         self._index = None
 
@@ -445,7 +445,7 @@ class ResolveSession(object):
             if previous:
                 self.pool.SetCurrentFolder(previous)
         if not items:
-            raise RuntimeError("Import fehlgeschlagen: " + media.pattern())
+            raise RuntimeError("Import failed: " + media.pattern())
         self._index[media.key()] = items[0]
         return items[0]
 
@@ -510,7 +510,7 @@ class ResolveSession(object):
     def version_item(self, item, action, report):
         name = item.GetName()
         if self._is_locked(item):
-            report.skipped.append("{}: Spur gesperrt".format(name))
+            report.skipped.append("{}: track locked".format(name))
             return
         mpi = self.current_mpi(item)
         if mpi is None:
@@ -531,8 +531,8 @@ class ResolveSession(object):
         target = pick_target(versions, cur_num, action)
         label = "{} v{:02d}".format(name, cur_num or 0)
         if target is None or target.number == cur_num:
-            what = {"up": "keine hoehere Version", "down": "keine niedrigere Version"}.get(
-                action, "schon aktuell")
+            what = {"up": "no higher version", "down": "no lower version"}.get(
+                action, "already latest")
             report.skipped.append("{}: {}".format(label, what))
             return
 
@@ -553,7 +553,7 @@ class ResolveSession(object):
         if note:
             msg += " ({})".format(note)
         if problem:
-            msg += " [Achtung: {}]".format(problem)
+            msg += " [Warning: {}]".format(problem)
         (report.done if ok else report.errors).append(msg)
 
     def _find_take(self, item, mpi):
@@ -575,13 +575,13 @@ class ResolveSession(object):
         idx = self._find_take(item, new_mpi)
         if idx:
             ok = item.SelectTakeByIndex(idx)
-            return bool(ok), "Take {} gewaehlt".format(idx) if ok else "Take-Wechsel fehlgeschlagen"
+            return bool(ok), "take {} selected".format(idx) if ok else "switching take failed"
         attempts = []
         if first_frame:
             attempts.append((first_frame + start, first_frame + end))
         attempts.append((start, end))
         fallback = None
-        last_error = "AddTake fehlgeschlagen"
+        last_error = "AddTake failed"
         for a_start, a_end in attempts:
             ok, idx, got = self._add_and_select(item, new_mpi, a_start, a_end)
             if not ok:
@@ -594,16 +594,16 @@ class ResolveSession(object):
                 continue
             item.DeleteTakeByIndex(idx)
         if fallback is not None:
-            return True, "Achtung Timing: Offset {} statt {}".format(fallback[1], expected_left)
+            return True, "Warning timing: offset {} instead of {}".format(fallback[1], expected_left)
         return False, last_error
 
     @staticmethod
     def _add_and_select(item, new_mpi, start, end):
         if not item.AddTake(new_mpi, start, end):
-            return False, "AddTake fehlgeschlagen", None
+            return False, "AddTake failed", None
         idx = item.GetTakesCount()
         if not item.SelectTakeByIndex(idx):
-            return False, "neuer Take {} nicht waehlbar".format(idx), None
+            return False, "new take {} cannot be selected".format(idx), None
         try:
             got = int(round(item.GetLeftOffset()))
         except Exception:
@@ -622,7 +622,7 @@ class ResolveSession(object):
         self._index = None
         note = "Replace Clip"
         if usage > 1:
-            note += ", wirkt auf {} Verwendungen".format(usage)
+            note += ", affects {} uses".format(usage)
         return bool(ok), note
 
     @staticmethod
@@ -645,13 +645,13 @@ class ResolveSession(object):
         except Exception:
             selected = []
         if selected:
-            return selected, "markierte Clips"
+            return selected, "selected clips"
         out = []
         for item in self.items_for_scope("all"):
             media = self.media_of(item)
             if media is not None and find_versions(media):
                 out.append(item)
-        return out, "alle VFX-Clips der Timeline"
+        return out, "all VFX clips in the timeline"
 
     def name_item(self, item, report):
         media = self.media_of(item)
@@ -660,16 +660,16 @@ class ResolveSession(object):
         new = display_name(media)
         old = item.GetName()
         if old == new:
-            report.skipped.append("{}: schon richtig".format(new))
+            report.skipped.append("{}: already correct".format(new))
         elif self._rename(item, new):
             report.done.append("{} -> {}".format(old, new))
         else:
-            report.errors.append("{}: Umbenennen fehlgeschlagen".format(old))
+            report.errors.append("{}: rename failed".format(old))
 
     def wipe(self, report):
         items, scope = self.vfx_items()
         if not items:
-            report.info.append("Keine VFX-Clips gefunden. Clips markieren oder VFX-Versionen in die Timeline legen.")
+            report.info.append("No VFX clips found. Select clips or put VFX versions in the timeline.")
             return
         width = int(self.timeline.GetSetting("timelineResolutionWidth") or 1920)
         crop = wipe_width(width)
@@ -682,10 +682,10 @@ class ResolveSession(object):
 
         turn_on = not any(cropped(i) for i in items)
         value = crop if turn_on else 0.0
-        report.headings = ("Wipe an" if turn_on else "Wipe aus", "Uebersprungen")
+        report.headings = ("Wipe on" if turn_on else "Wipe off", "Skipped")
         for item in items:
             if self._is_locked(item):
-                report.skipped.append("{}: Spur gesperrt".format(item.GetName()))
+                report.skipped.append("{}: track locked".format(item.GetName()))
                 continue
             ok = False
             try:
@@ -695,7 +695,7 @@ class ResolveSession(object):
             if not ok and hasattr(item, "SetProperties"):
                 ok = item.SetProperties({"CropRight": value})
             (report.done if ok else report.errors).append(item.GetName())
-        report.info.append("Auswahl: {}\n".format(scope))
+        report.info.append("Scope: {}\n".format(scope))
 
     def status_item(self, item, report):
         mpi = self.current_mpi(item)
@@ -710,9 +710,9 @@ class ResolveSession(object):
         cur = next((v.number for v in versions if v.media.key() == current.key()), None)
         latest = versions[-1].number
         if cur is not None and cur < latest:
-            report.done.append("{}: v{:02d} aktiv, neueste v{:02d}".format(item.GetName(), cur, latest))
+            report.done.append("{}: v{:02d} active, latest v{:02d}".format(item.GetName(), cur, latest))
         else:
-            report.skipped.append("{}: aktuell (v{:02d})".format(item.GetName(), cur or latest))
+            report.skipped.append("{}: up to date (v{:02d})".format(item.GetName(), cur or latest))
 
 
 # --------------------------------------------------------------------------------------
@@ -763,13 +763,13 @@ def show_popup(g, title, text):
         pass
 
 
-TITLES = {"up": "VFX Version hoch", "down": "VFX Version runter", "latest": "VFX neueste Version",
-          "status": "VFX Versionsstatus", "names": "VFX Clipnamen", "wipe": "VFX Wipe"}
+TITLES = {"up": "VFX Version Up", "down": "VFX Version Down", "latest": "VFX Version Latest",
+          "status": "VFX Version Status", "names": "VFX Clip Names", "wipe": "VFX Wipe"}
 
 
 def run(g, action, scope="auto"):
     title = TITLES.get(action, "VFX Versions")
-    report = Report(title, ("Veraltet", "Aktuell") if action == "status" else ("Geaendert", "Uebersprungen"))
+    report = Report(title, ("Outdated", "Up to date") if action == "status" else ("Changed", "Skipped"))
     try:
         session = ResolveSession(get_resolve(g))
         items = [] if action == "wipe" else session.items_for_scope(scope)
@@ -788,12 +788,12 @@ def run(g, action, scope="auto"):
     except Exception as exc:
         report.errors.append(str(exc))
     quiet = (action not in ("status", "names") and not report.errors and report.done and not SHOW_SUCCESS_POPUP
-             and not any("Achtung" in d for d in report.done))
+             and not any("Warning" in d for d in report.done))
     if quiet:
         print("[{}]\n{}".format(title, report.text()))
     else:
         if action == "status" and not report.errors:
-            head = "" if report.done else "Alle VFX-Clips sind aktuell.\n\n"
+            head = "" if report.done else "All VFX clips are up to date.\n\n"
             show_popup(g, title, head + report.text())
         else:
             show_popup(g, title, report.text())
@@ -806,236 +806,4 @@ def _safe_name(item):
     except Exception:
         return "?"
 
-"""
-Export-Teil: Review-MOVs pro Clip rendern und EXR-Shots als Kopie in einen Output-Ordner legen.
-Nachgebaut nach Mins Nuke-Studio-Presets:
-  03_MOV_previews_H264 / 08_MOV_previews_for_EDIT -> {projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-review/{clip}.mov
-  04_EXR_delivery                                -> {projectroot}/OUT/{DD}-{MM}-{YYYY}_delivery/{clip}/{filename}
-"""
-import datetime
-import os
-import subprocess
-import tempfile
-
-
-# --------------------------------------------------------------------------------------
-# Einstellungen Export
-# --------------------------------------------------------------------------------------
-
-# Projektwurzel. Leer = automatisch: alles vor \SCENES\ im Pfad des Clips
-# (X:\Constantin\JACKPOT\SCENES\... -> X:\Constantin\JACKPOT)
-PROJECT_ROOT = ""
-SCENES_FOLDER = "SCENES"
-
-DATE_FORMAT = "%d-%m-%Y"
-REVIEW_DIR = os.path.join("{root}", "OUT", "{date}_VFX-review")
-DELIVERY_DIR = os.path.join("{root}", "OUT", "{date}_delivery", "{clip}")
-
-# Review-MOV: Name eines Render-Presets aus dem Deliver-Page (leer = Einstellungen darunter)
-REVIEW_PRESET = ""
-REVIEW_FORMAT = "mov"
-# Codec wird ueber diese Suchbegriffe in Resolves Codecliste gefunden.
-# H.264 wie 03_MOV_previews_H264. Fuer DNxHD wie 08_MOV_previews_for_EDIT: ("DNxHD 220x", "DNxHD 220")
-REVIEW_CODEC_MATCH = ("H.264", "H264")
-REVIEW_WIDTH = 1920
-REVIEW_HEIGHT = 1080
-REVIEW_QUALITY = "High"
-# Jobs nur in die Render Queue stellen (False) oder gleich rendern (True)
-AUTO_START_RENDER = False
-
-# EXR-Kopie: "full" = ganze Sequenz wie 04_EXR_delivery, "cut" = nur Schnittbereich plus Handles
-DELIVERY_MODE = "full"
-DELIVERY_HANDLES = 8
-
-
-# --------------------------------------------------------------------------------------
-# Hilfsfunktionen (ohne Resolve, testbar)
-# --------------------------------------------------------------------------------------
-
-def project_root_for(media_dir):
-    if PROJECT_ROOT:
-        return PROJECT_ROOT
-    parts = os.path.normpath(media_dir).split(os.sep)
-    low = [p.lower() for p in parts]
-    if SCENES_FOLDER.lower() in low:
-        idx = len(low) - 1 - low[::-1].index(SCENES_FOLDER.lower())
-        root = os.sep.join(parts[:idx])
-        if len(parts[0]) == 2 and parts[0].endswith(":") and idx == 1:
-            root += os.sep
-        return root
-    return None
-
-
-def clip_name_for(media):
-    """{clip} wie in Nuke Studio."""
-    return display_name(media)
-
-
-def fill(template, root, clip, today=None):
-    today = today or datetime.date.today()
-    return template.format(root=root, clip=clip, date=today.strftime(DATE_FORMAT))
-
-
-def copy_commands(media, dest, mode="full", left=0, duration=0, handles=0):
-    """Zeilen einer Windows-Batchdatei, die die Media nach dest kopieren."""
-    lines = ['if not exist "{0}" mkdir "{0}"'.format(dest)]
-    if not media.is_sequence:
-        lines.append('robocopy "{}" "{}" "{}" /NJH /NDL /NP /R:1 /W:1'.format(media.dir, dest, media.filename))
-        return lines, 1
-    if mode == "full":
-        mask = media.prefix + "*" + media.ext
-        lines.append('robocopy "{}" "{}" "{}" /NJH /NDL /NP /MT:8 /R:1 /W:1'.format(media.dir, dest, mask))
-        return lines, len(media.frames)
-    first = max(media.first, media.first + int(left) - handles)
-    last = min(media.last, media.first + int(left) + int(duration) - 1 + handles)
-    have = set(media.frames)
-    n = 0
-    for f in range(first, last + 1):
-        if f in have:
-            lines.append('copy /Y "{}" "{}" >nul'.format(media.frame_path(f), dest))
-            n += 1
-    return lines, n
-
-
-# --------------------------------------------------------------------------------------
-# Resolve-Teil
-# --------------------------------------------------------------------------------------
-
-def _export_items(session):
-    """Markierte Videoclips, sonst alle versionierten VFX-Clips der Timeline."""
-    return session.vfx_items()
-
-
-def _sorted(items):
-    def key(i):
-        try:
-            return float(i.GetStart())
-        except Exception:
-            return 0.0
-    return sorted(items, key=key)
-
-
-def _pick_codec(project):
-    codecs = project.GetRenderCodecs(REVIEW_FORMAT) or {}
-    for desc, name in codecs.items():
-        hay = (desc + " " + name).lower()
-        if any(m.lower() in hay for m in REVIEW_CODEC_MATCH):
-            return name
-    raise RuntimeError("Codec {} nicht gefunden. Verfuegbar: {}".format(
-        "/".join(REVIEW_CODEC_MATCH), ", ".join(sorted(codecs))))
-
-
-def render_reviews(session, report):
-    project = session.project
-    items, scope = _export_items(session)
-    report.headings = ("In die Render Queue gestellt" if not AUTO_START_RENDER else "Gerendert", "Uebersprungen")
-    if not items:
-        return
-    codec = None
-    if not REVIEW_PRESET:
-        codec = _pick_codec(project)
-    used = {}
-    job_ids = []
-    for item in _sorted(items):
-        mpi = session.current_mpi(item)
-        media = session._media_of_item(mpi) if mpi else None
-        clip = clip_name_for(media) if media else item.GetName()
-        root = project_root_for(media.dir) if media else (PROJECT_ROOT or None)
-        if not root:
-            report.skipped.append("{}: Projektwurzel nicht gefunden (kein \\{}\\ im Pfad, PROJECT_ROOT setzen)".format(
-                clip, SCENES_FOLDER))
-            continue
-        used[clip] = used.get(clip, 0) + 1
-        name = clip if used[clip] == 1 else "{}_{}".format(clip, used[clip])
-        target = fill(REVIEW_DIR, root, clip)
-        if not os.path.isdir(target):
-            os.makedirs(target)
-        if REVIEW_PRESET:
-            if not project.LoadRenderPreset(REVIEW_PRESET):
-                raise RuntimeError("Render-Preset '{}' nicht gefunden".format(REVIEW_PRESET))
-        project.SetCurrentRenderMode(1)
-        settings = {"SelectAllFrames": False,
-                    "MarkIn": int(item.GetStart()),
-                    "MarkOut": int(item.GetStart()) + int(round(item.GetDuration())) - 1,
-                    "TargetDir": target, "CustomName": name,
-                    "ExportVideo": True, "ExportAudio": False}
-        if not REVIEW_PRESET:
-            project.SetCurrentRenderFormatAndCodec(REVIEW_FORMAT, codec)
-            settings.update({"FormatWidth": REVIEW_WIDTH, "FormatHeight": REVIEW_HEIGHT,
-                             "VideoQuality": REVIEW_QUALITY})
-        if not project.SetRenderSettings(settings):
-            report.errors.append("{}: Render-Einstellungen abgelehnt".format(name))
-            continue
-        job = project.AddRenderJob()
-        if not job:
-            report.errors.append("{}: Render-Job nicht angelegt".format(name))
-            continue
-        job_ids.append(job)
-        report.done.append("{}.{} -> {}".format(name, REVIEW_FORMAT, target))
-    report.info.append("Auswahl: {}\n".format(scope))
-    if job_ids and AUTO_START_RENDER:
-        project.StartRendering(job_ids)
-
-
-def copy_delivery(session, report, launch=True):
-    items, scope = _export_items(session)
-    report.headings = ("Kopie gestartet", "Uebersprungen")
-    lines = ["@echo off", "chcp 65001 >nul", "echo VFX Delivery Kopie", "echo."]
-    seen = set()
-    for item in _sorted(items):
-        mpi = session.current_mpi(item)
-        media = session._media_of_item(mpi) if mpi else None
-        if media is None:
-            report.skipped.append("{}: keine Datei auf der Platte gefunden".format(item.GetName()))
-            continue
-        root = project_root_for(media.dir)
-        clip = clip_name_for(media)
-        if not root:
-            report.skipped.append("{}: Projektwurzel nicht gefunden (PROJECT_ROOT setzen)".format(clip))
-            continue
-        dest = fill(DELIVERY_DIR, root, clip)
-        key = (media.key(), dest, DELIVERY_MODE)
-        if key in seen:
-            continue
-        seen.add(key)
-        cmds, n = copy_commands(media, dest, DELIVERY_MODE, item.GetLeftOffset(), item.GetDuration(),
-                                DELIVERY_HANDLES)
-        lines.append("echo {} ({} Dateien)".format(clip, n))
-        lines += cmds
-        report.done.append("{} ({} Dateien) -> {}".format(clip, n, dest))
-    if not report.done:
-        return None
-    lines += ["echo.", "echo Fertig.", "pause"]
-    bat = os.path.join(tempfile.gettempdir(),
-                       "vfx_delivery_{}.bat".format(datetime.datetime.now().strftime("%Y%m%d_%H%M%S")))
-    with open(bat, "w", encoding="utf-8", newline="\r\n") as fh:
-        fh.write("\n".join(lines) + "\n")
-    report.info.append("Auswahl: {}\n".format(scope))
-    if launch:
-        if os.name == "nt":
-            os.startfile(bat)  # eigenes Konsolenfenster, Resolve bleibt bedienbar
-        else:
-            subprocess.Popen(["sh", "-c", "echo 'nur unter Windows: {}'".format(bat)])
-    return bat
-
-
-EXPORT_TITLES = {"review": "VFX Review-MOVs", "delivery": "VFX EXR Delivery"}
-
-
-def run_export(g, kind):
-    title = EXPORT_TITLES[kind]
-    report = Report(title)
-    try:
-        session = ResolveSession(get_resolve(g))
-        if kind == "review":
-            render_reviews(session, report)
-        else:
-            copy_delivery(session, report)
-    except Exception as exc:
-        report.errors.append(str(exc))
-    if not (report.done or report.errors or report.skipped):
-        report.info = ["Keine Clips gefunden. Clips markieren oder VFX-Versionen in die Timeline legen."]
-    show_popup(g, title, report.text())
-    return report
-
-run_export(globals(), 'delivery')
+run(globals(), 'up', 'auto')

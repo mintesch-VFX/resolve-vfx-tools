@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-# VFX Wipe an-aus
-# Wirkt auf: markierte Clips, sonst alle VFX-Clips: rechte Haelfte weg, darunter die Plate
-# Automatisch erzeugt aus src/, bitte dort aendern und build.py laufen lassen.
+# Clip Names (whole timeline)
+# Acts on: all clips: name without frame numbers and extension
+# Generated from src/, edit there and run build.py.
 """
 VFX Versions fuer DaVinci Resolve Studio (getestet gegen API-Doku 21.1.2)
 
@@ -338,13 +338,13 @@ def compute_extents(old_media, new_media, left_offset, duration):
     problem = None
     if new_media.is_sequence:
         if start < 0 or end > new_media.length - 1:
-            problem = "neue Version deckt den Schnitt nicht ab (braucht {}-{}, hat {}-{})".format(
+            problem = "new version does not cover the cut (needs {}-{}, has {}-{})".format(
                 new_media.first + start, new_media.first + end, new_media.first, new_media.last)
         else:
             gaps = [f for f in new_media.missing
                     if new_media.first + start <= f <= new_media.first + end]
             if gaps:
-                problem = "{} fehlende Frames im Schnittbereich (z.B. {})".format(len(gaps), gaps[0])
+                problem = "{} missing frames in the cut range (e.g. {})".format(len(gaps), gaps[0])
     return start, end, problem
 
 
@@ -353,7 +353,7 @@ def compute_extents(old_media, new_media, left_offset, duration):
 # --------------------------------------------------------------------------------------
 
 class Report(object):
-    def __init__(self, title, headings=("Geaendert", "Uebersprungen")):
+    def __init__(self, title, headings=("Changed", "Skipped")):
         self.title = title
         self.headings = headings
         self.info = []
@@ -370,10 +370,10 @@ class Report(object):
             lines.append("{} ({}):".format(self.headings[1], len(self.skipped)))
             lines += ["  " + s for s in self.skipped]
         if self.errors:
-            lines.append("Fehler ({}):".format(len(self.errors)))
+            lines.append("Errors ({}):".format(len(self.errors)))
             lines += ["  " + s for s in self.errors]
         if not (self.done or self.skipped or self.errors):
-            lines.append("Keine VFX-Clips gefunden. Clip unter dem Playhead oder Clips markieren.")
+            lines.append("No VFX clips found. Put the playhead on a clip or select clips.")
         return "\n".join(lines)
 
 
@@ -382,10 +382,10 @@ class ResolveSession(object):
         self.resolve = resolve
         self.project = resolve.GetProjectManager().GetCurrentProject()
         if not self.project:
-            raise RuntimeError("Kein Projekt offen.")
+            raise RuntimeError("No project open.")
         self.timeline = self.project.GetCurrentTimeline()
         if not self.timeline:
-            raise RuntimeError("Keine Timeline offen.")
+            raise RuntimeError("No timeline open.")
         self.pool = self.project.GetMediaPool()
         self._index = None
 
@@ -445,7 +445,7 @@ class ResolveSession(object):
             if previous:
                 self.pool.SetCurrentFolder(previous)
         if not items:
-            raise RuntimeError("Import fehlgeschlagen: " + media.pattern())
+            raise RuntimeError("Import failed: " + media.pattern())
         self._index[media.key()] = items[0]
         return items[0]
 
@@ -510,7 +510,7 @@ class ResolveSession(object):
     def version_item(self, item, action, report):
         name = item.GetName()
         if self._is_locked(item):
-            report.skipped.append("{}: Spur gesperrt".format(name))
+            report.skipped.append("{}: track locked".format(name))
             return
         mpi = self.current_mpi(item)
         if mpi is None:
@@ -531,8 +531,8 @@ class ResolveSession(object):
         target = pick_target(versions, cur_num, action)
         label = "{} v{:02d}".format(name, cur_num or 0)
         if target is None or target.number == cur_num:
-            what = {"up": "keine hoehere Version", "down": "keine niedrigere Version"}.get(
-                action, "schon aktuell")
+            what = {"up": "no higher version", "down": "no lower version"}.get(
+                action, "already latest")
             report.skipped.append("{}: {}".format(label, what))
             return
 
@@ -553,7 +553,7 @@ class ResolveSession(object):
         if note:
             msg += " ({})".format(note)
         if problem:
-            msg += " [Achtung: {}]".format(problem)
+            msg += " [Warning: {}]".format(problem)
         (report.done if ok else report.errors).append(msg)
 
     def _find_take(self, item, mpi):
@@ -575,13 +575,13 @@ class ResolveSession(object):
         idx = self._find_take(item, new_mpi)
         if idx:
             ok = item.SelectTakeByIndex(idx)
-            return bool(ok), "Take {} gewaehlt".format(idx) if ok else "Take-Wechsel fehlgeschlagen"
+            return bool(ok), "take {} selected".format(idx) if ok else "switching take failed"
         attempts = []
         if first_frame:
             attempts.append((first_frame + start, first_frame + end))
         attempts.append((start, end))
         fallback = None
-        last_error = "AddTake fehlgeschlagen"
+        last_error = "AddTake failed"
         for a_start, a_end in attempts:
             ok, idx, got = self._add_and_select(item, new_mpi, a_start, a_end)
             if not ok:
@@ -594,16 +594,16 @@ class ResolveSession(object):
                 continue
             item.DeleteTakeByIndex(idx)
         if fallback is not None:
-            return True, "Achtung Timing: Offset {} statt {}".format(fallback[1], expected_left)
+            return True, "Warning timing: offset {} instead of {}".format(fallback[1], expected_left)
         return False, last_error
 
     @staticmethod
     def _add_and_select(item, new_mpi, start, end):
         if not item.AddTake(new_mpi, start, end):
-            return False, "AddTake fehlgeschlagen", None
+            return False, "AddTake failed", None
         idx = item.GetTakesCount()
         if not item.SelectTakeByIndex(idx):
-            return False, "neuer Take {} nicht waehlbar".format(idx), None
+            return False, "new take {} cannot be selected".format(idx), None
         try:
             got = int(round(item.GetLeftOffset()))
         except Exception:
@@ -622,7 +622,7 @@ class ResolveSession(object):
         self._index = None
         note = "Replace Clip"
         if usage > 1:
-            note += ", wirkt auf {} Verwendungen".format(usage)
+            note += ", affects {} uses".format(usage)
         return bool(ok), note
 
     @staticmethod
@@ -645,13 +645,13 @@ class ResolveSession(object):
         except Exception:
             selected = []
         if selected:
-            return selected, "markierte Clips"
+            return selected, "selected clips"
         out = []
         for item in self.items_for_scope("all"):
             media = self.media_of(item)
             if media is not None and find_versions(media):
                 out.append(item)
-        return out, "alle VFX-Clips der Timeline"
+        return out, "all VFX clips in the timeline"
 
     def name_item(self, item, report):
         media = self.media_of(item)
@@ -660,16 +660,16 @@ class ResolveSession(object):
         new = display_name(media)
         old = item.GetName()
         if old == new:
-            report.skipped.append("{}: schon richtig".format(new))
+            report.skipped.append("{}: already correct".format(new))
         elif self._rename(item, new):
             report.done.append("{} -> {}".format(old, new))
         else:
-            report.errors.append("{}: Umbenennen fehlgeschlagen".format(old))
+            report.errors.append("{}: rename failed".format(old))
 
     def wipe(self, report):
         items, scope = self.vfx_items()
         if not items:
-            report.info.append("Keine VFX-Clips gefunden. Clips markieren oder VFX-Versionen in die Timeline legen.")
+            report.info.append("No VFX clips found. Select clips or put VFX versions in the timeline.")
             return
         width = int(self.timeline.GetSetting("timelineResolutionWidth") or 1920)
         crop = wipe_width(width)
@@ -682,10 +682,10 @@ class ResolveSession(object):
 
         turn_on = not any(cropped(i) for i in items)
         value = crop if turn_on else 0.0
-        report.headings = ("Wipe an" if turn_on else "Wipe aus", "Uebersprungen")
+        report.headings = ("Wipe on" if turn_on else "Wipe off", "Skipped")
         for item in items:
             if self._is_locked(item):
-                report.skipped.append("{}: Spur gesperrt".format(item.GetName()))
+                report.skipped.append("{}: track locked".format(item.GetName()))
                 continue
             ok = False
             try:
@@ -695,7 +695,7 @@ class ResolveSession(object):
             if not ok and hasattr(item, "SetProperties"):
                 ok = item.SetProperties({"CropRight": value})
             (report.done if ok else report.errors).append(item.GetName())
-        report.info.append("Auswahl: {}\n".format(scope))
+        report.info.append("Scope: {}\n".format(scope))
 
     def status_item(self, item, report):
         mpi = self.current_mpi(item)
@@ -710,9 +710,9 @@ class ResolveSession(object):
         cur = next((v.number for v in versions if v.media.key() == current.key()), None)
         latest = versions[-1].number
         if cur is not None and cur < latest:
-            report.done.append("{}: v{:02d} aktiv, neueste v{:02d}".format(item.GetName(), cur, latest))
+            report.done.append("{}: v{:02d} active, latest v{:02d}".format(item.GetName(), cur, latest))
         else:
-            report.skipped.append("{}: aktuell (v{:02d})".format(item.GetName(), cur or latest))
+            report.skipped.append("{}: up to date (v{:02d})".format(item.GetName(), cur or latest))
 
 
 # --------------------------------------------------------------------------------------
@@ -763,13 +763,13 @@ def show_popup(g, title, text):
         pass
 
 
-TITLES = {"up": "VFX Version hoch", "down": "VFX Version runter", "latest": "VFX neueste Version",
-          "status": "VFX Versionsstatus", "names": "VFX Clipnamen", "wipe": "VFX Wipe"}
+TITLES = {"up": "VFX Version Up", "down": "VFX Version Down", "latest": "VFX Version Latest",
+          "status": "VFX Version Status", "names": "VFX Clip Names", "wipe": "VFX Wipe"}
 
 
 def run(g, action, scope="auto"):
     title = TITLES.get(action, "VFX Versions")
-    report = Report(title, ("Veraltet", "Aktuell") if action == "status" else ("Geaendert", "Uebersprungen"))
+    report = Report(title, ("Outdated", "Up to date") if action == "status" else ("Changed", "Skipped"))
     try:
         session = ResolveSession(get_resolve(g))
         items = [] if action == "wipe" else session.items_for_scope(scope)
@@ -788,12 +788,12 @@ def run(g, action, scope="auto"):
     except Exception as exc:
         report.errors.append(str(exc))
     quiet = (action not in ("status", "names") and not report.errors and report.done and not SHOW_SUCCESS_POPUP
-             and not any("Achtung" in d for d in report.done))
+             and not any("Warning" in d for d in report.done))
     if quiet:
         print("[{}]\n{}".format(title, report.text()))
     else:
         if action == "status" and not report.errors:
-            head = "" if report.done else "Alle VFX-Clips sind aktuell.\n\n"
+            head = "" if report.done else "All VFX clips are up to date.\n\n"
             show_popup(g, title, head + report.text())
         else:
             show_popup(g, title, report.text())
@@ -806,4 +806,4 @@ def _safe_name(item):
     except Exception:
         return "?"
 
-run(globals(), 'wipe')
+run(globals(), 'names', 'all')

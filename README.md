@@ -1,140 +1,210 @@
 # Resolve VFX Tools
 
-Nuke-Studio-Workflows für DaVinci Resolve Studio: VFX-Clips hoch- und runterversionieren, Review-MOVs pro Clip rendern, EXR-Shots als Delivery kopieren.
-Gebaut gegen die Scripting-Doku deiner installierten Version (Resolve 21.1.2).
+Nuke Studio workflows for DaVinci Resolve Studio: version VFX clips up and down, export copies, denoise, Nuke scripts,
+review MOVs and deliveries, and bring the results back into the timeline.
+Built against the scripting docs of the installed version (Resolve 21.1.2).
 
-## Menüeinträge (Workspace > Scripts)
+## Menu entries (Workspace > Scripts)
 
-| Skript | Wirkt auf |
+Only **VFX Panel** sits directly in the menu, all other scripts are in the **VFX** submenu.
+
+| Script | Acts on |
 |---|---|
-| VFX Version Up | markierte Clips, sonst Clip unter dem Playhead |
-| VFX Version Down | markierte Clips, sonst Clip unter dem Playhead |
-| VFX Version Latest | markierte Clips, sonst Clip unter dem Playhead |
-| VFX Version Latest (ganze Timeline) | alle Videospuren |
-| VFX Version Status (ganze Timeline) | zeigt nur an, welche Clips veraltet sind, ändert nichts |
-| **VFX Export** | Fenster mit allen Exporten, Pfade mit Tokens änderbar (siehe unten) |
-| **VFX Copy Cuts** | Schnitte einer Spur auf ein langes Referenz-File übertragen (wie Copy Cuts in Nuke Studio) |
-| VFX Export Review MOVs | markierte Clips, sonst alle VFX-Clips der Timeline |
-| VFX Export EXR Delivery | markierte Clips, sonst alle VFX-Clips der Timeline |
+| **VFX Panel** | floating window at the right screen edge with buttons for all tools (see below) |
+| VFX > Version Up / Down / Latest | selected clips, otherwise the clip under the playhead |
+| VFX > Version Latest (whole timeline) | all video tracks |
+| VFX > Version Status (whole timeline) | only shows which clips are outdated, changes nothing |
+| VFX > Wipe on-off, Clip Names (whole timeline) | see below |
+| VFX > **Prepare Shots** | scan table of all shots with warnings, rename clips, then Copy, Denoise, Nuke scripts and render in one run (see below) |
+| VFX > **Export** | window with all exports, paths editable with tokens (see below) |
+| VFX > **Import** | puts export results (Copy, Denoise, Nuke Render, Delivery) frame accurate into the timeline |
+| VFX > **Copy Cuts** | transfers the cuts of one track onto a long reference file (like Copy Cuts in Nuke Studio) |
+| VFX > Color Setup / Color Show / Color Save as Default | see color management |
 
-Mehrere Clips auf einmal: Clips in der Timeline markieren (z.B. ganze Spur), dann Up, Down oder Latest.
+Several clips at once: select clips in the timeline (e.g. a whole track), then Up, Down or Latest.
 
-## Ordnerstruktur
+## VFX Panel
+
+Workspace > Scripts > **VFX Panel** opens a narrow window at the right screen edge that stays open while you work.
+Buttons for Version Up/Down/Latest, Latest and Status of the whole timeline, Wipe, Clip Names, VFX Export,
+VFX Import, Copy Cuts and the three color scripts.
+
+* At the top it shows the clip under the playhead live: name, track, active version, available versions, and
+  orange if there is a newer one ("Live" checkbox, otherwise the "Info" button).
+* The panel stays above Resolve (`STAY_ON_TOP`), remembers its position when closed
+  (`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_panel.json`) and
+  moves back to the right edge if the remembered position is off screen.
+* Docking into the Resolve layout is not possible, Resolve does not allow it for script windows.
+* Each click loads the installed script fresh, so updates work without reopening the panel.
+* A button never runs anything inside the event handler: it stores the action, ends the event loop,
+  the action runs, then the loop restarts. While an action runs, the buttons are disabled.
+  This way the render API and further windows never run from a handler (crash on 04.12.).
+* Settings at the top of `src/vfx_panel.py`: width, height, live interval, button order.
+
+## Folder structure
 
 ```
 X:\Constantin\JACKPOT\SCENES\JPT_0001_030\OUT\JPT_0001_030_v01\JPT_0001_030_v01.1001.exr
 X:\Constantin\JACKPOT\SCENES\JPT_0001_030\OUT\JPT_0001_030_v02\JPT_0001_030_v02.1001.exr
 ```
 
-Die Version wird im Ordnernamen gesucht (`_v01`). Liegt sie nur im Dateinamen (z.B. `SH010_comp_v003.mov`),
-werden die Geschwisterdateien im selben Ordner genommen. Liegen EXR und JPG im selben Versionsordner,
-bleibt das Skript beim Format des Clips in der Timeline.
+The version is looked for in the folder name (`_v01`). If it is only in the file name (e.g. `SH010_comp_v003.mov`),
+sibling files in the same folder are used. If EXR and JPG are in the same version folder,
+the script keeps the format of the clip in the timeline.
 
-## Wie versioniert wird
+## How versioning works
 
-* Die neue Version wird als **Take** an den Timeline-Clip gehängt (Take Selector) und ausgewählt.
-  Alte Versionen bleiben im Clip, Down schaltet auf den vorhandenen Take zurück, ohne neu zu importieren.
-  Mit Rechtsklick > Finalize Take kannst du einen Clip wieder zu einem normalen Clip machen.
-* Neue Versionen landen im Media Pool unter `VFX Versions/<Shot>`. Schon importierte werden wiederverwendet.
-* **Timing:** Abgleich über die Frame-Nummer. Liegt am Schnitt-In von v01 Frame 1009, liegt auch bei v02
-  Frame 1009 am Schnitt-In, selbst wenn v02 andere Handles hat. Position und Länge in der Timeline bleiben gleich.
-* Deckt die neue Version den Schnittbereich nicht ab oder fehlen Frames darin, wird der Clip übersprungen
-  und im Popup gemeldet. Gesperrte Spuren werden nicht angefasst.
-* Alternative `METHOD = "replace"` (oben in `src/vfx_versions_core.py`): ersetzt die Datei des Media-Pool-Clips.
-  Wirkt dann auf alle Timelines, die diesen Clip benutzen.
+* The new version is attached to the timeline clip as a **take** (Take Selector) and selected.
+  Old versions stay in the clip, Down switches back to the existing take without importing again.
+  Right click > Finalize Take turns a clip back into a normal clip.
+* New versions go into the media pool under `VFX Versions/<Shot>`. Already imported ones are reused.
+* **Timing:** matched by frame number. If frame 1009 of v01 is at the cut in, frame 1009 of v02 is at the cut in too,
+  even if v02 has different handles. Position and length in the timeline stay the same.
+* If the new version does not cover the cut or frames are missing in it, the clip is skipped
+  and reported in the popup. Locked tracks are not touched.
+* Alternative `METHOD = "replace"` (top of `src/vfx_versions_core.py`): replaces the file of the media pool clip.
+  This affects every timeline that uses the clip.
 
-## Fenster VFX Export
+## Shot names
 
-Ein Fenster für alle Nuke-Studio-Presets. Jede Zeile: Haken an/aus, **Spuren** (Resolve-Spurnamen mit Komma,
-leer = alle) und das **Zielpfad-Feld mit Tokens**, das Du vor jedem Export ändern kannst.
-„Vorschau“ zeigt jeden Clip mit Shot, Spur und Zielpfad. „Einstellungen speichern“ merkt sich alles in
-`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_export_presets.json`.
+All tools find the shot from the **timeline clip name** (the name Resolve shows on the clip, not the file name):
+
+1. Version removed: `JPT_0016_010_v03` → `JPT_0016_010`.
+2. Track and derived endings removed, repeatedly: the names of all video tracks (`_BG`, `_FG`, `_VFX` …)
+   plus `_copy`, `_denoise`, `_delivery`. So `JPT_0001_010_BG_copy` and `JPT_0001_010_BG_denoise` both become `JPT_0001_010`.
+3. Camera names (`A001C003…`) carry no shot: then the folder after `\SCENES\` is used, otherwise the nearest shot folder in the path.
+
+Like Nuke Studio, all clips with the same shot name belong to one shot, whatever track they are on.
+VFX Import names denoise and delivery clips `<clip>_denoise` / `<clip>_delivery`, copies keep the original name.
+
+## VFX Prepare Shots
+
+One window on top of the single tools (they all stay as they are, for single shots or steps by hand).
+
+0. **Settings at the top:** {projectroot} (empty = automatic, everything before `\SCENES\` in the clip path),
+   plate tracks (copied), denoise tracks, Neat template, script version, start frame. "Save for Project" stores them
+   (Run does too), VFX Export uses the same settings. Everything else (path templates, Write, HiddenOUT except,
+   ShotSetup, Nuke) stays in VFX Export, the defaults fit.
+1. **Scan:** lists every clip of the selection (otherwise the whole timeline) with shot, track, role
+   (plate = on the Copy tracks, vfx = has a version, layer, denoise), format, cut, available handles
+   (capped at 48) and warnings: file not found, frames missing, cut longer than the file, no handles,
+   clip forms its own shot (name does not match), layer track not in the Copy tracks, VFX without plate, movie source.
+2. **Fix:** every warning shows what to do when you click its row (! needs a look, i is only a note). Click a row, enter the new clip name (suggested `<shot>_<track>`), "Rename in timeline", the table rescans.
+3. **Run:** the checked steps (00 Copy plates, 01 Denoise, 02 Nuke scripts, 03 Render Nuke scripts) run as one chain in the
+   background: copies first, then denoise, ShotSetup, render. The render takes the script version written in this run.
+   Existing scripts are kept (and rendered) unless "overwrite existing Nuke scripts" is checked (backup `.bak_<date>`).
+   Paths, tracks and versions come from the VFX Export settings of the project.
+4. **Import results:** same as VFX Import (copies, denoise, Nuke renders into the timeline), once the background is done.
+
+## VFX Export window
+
+One window for all Nuke Studio presets. Each row: checkbox, **Tracks** (Resolve track names separated by commas,
+empty = all) and the **target path field with tokens**, which you can change before every export.
+"Preview" lists every clip with shot, track and target path.
+
+**Settings:** default for new projects in `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_export_presets.json`,
+per Resolve project in `VFX Tools\projects\<Project>_<ID>.json`. The window shows at the top right which one is active.
+"Save for Project" and "Save as Default" (top right) write the respective file. "Save as Default" has to be clicked twice ("Sure? Click again"). On export the project remembers
+its settings automatically, the default stays unchanged.
+Range per row: "Cut + source handles" (up to 48 per side), "Cut only" or "Whole file". There is no handles counter.
+
+Every path field has a folder button with Resolve's file dialog:
+* {projectroot}, nuke_Min, Nuke: absolute path.
+* Neat template: chosen .nk, if it is inside the project the start becomes `{projectroot}` again.
+* Target paths with tokens: you choose the folder, the file part (`{filename}`, `{clip}.mov` …) stays.
+  Project root, shot, track and today's date of the first clip become tokens again,
+  so the template works for all shots. The dialog starts in the matching folder of the first clip.
 
 Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {version} {DD} {MM} {YYYY} {YY} {hh} {mm}`
 
-* Auswahl: markierte Clips, sonst alle Clips der Timeline. Jedes Preset nimmt davon nur seine Spuren.
-* `{shot}`: aus dem Clipnamen ohne Version und ohne Spur-Endung (`JPT_0016_010_BG` → `JPT_0016_010`).
-  Bei Kameranamen (`A001C003…`) aus dem Ordner nach `\SCENES\`, sonst dem nächsten Shot-Ordner im Pfad.
-* `{projectroot}`: alles vor `\SCENES\`, oder oben fest eintragen.
-* `{track}`: Name der Resolve-Spur (BG, BG_denoise, VFX …).
+* Scope: selected clips, otherwise all clips of the timeline. Each preset only takes its tracks.
+* `{shot}`: see shot names above.
+* `{projectroot}`: everything before `\SCENES\`, or set it at the top.
+* `{track}`: name of the Resolve track (BG, BG_denoise, VFX …).
 
-| Zeile | macht |
+| Row | does |
 |---|---|
-| 00 EXR Copy | kopiert die Frames des Schnitts (plus Handles) mit Originalnamen, robocopy im Hintergrund |
-| 01 Denoise | rechnet im Hintergrund in Nuke mit Deiner **Neat-Vorlage**: eine .nk mit genau einem Read, Deinem Neat-Setup und einem Write. Pfad, Frames und Ziel setzt das Skript ein, neben dem Ergebnis landet die .nk |
-| 02 Nuke-Skript | schreibt `{shot}_comp_{version}.nk` wie Nuke Studio (Reads pro Spur, HiddenOUT für die eingetragenen Spuren, AddTimeCode1, Write_exr). Danach läuft im Hintergrund Dein ShotSetup (F3) inkl. DasGrain Analyze. Reads zeigen auf die Kopie bzw. den Denoise, wenn die mitlaufen oder schon da sind. Vorhandene .nk werden nie überschrieben |
-| 03 Review-MOV | Render-Jobs in die Render Queue, DNxHD 220x oder H.264, 1920x1080 |
-| 04 EXR Delivery | kopiert die ganze Sequenz (oder den Schnitt) |
-| 06 JPG Thumbnails | erstes Bild des Schnitts, längste Kante 480 |
+| 00 EXR Copy | copies the frames of the cut plus all source handles (at most 48 per side) with original names, robocopy in the background |
+| 01 Denoise | renders in the background in Nuke with your **Neat template**: a .nk with exactly one Read, your Neat setup and one Write. The script fills in path, frames and target, the .nk is saved next to the result |
+| 02 Nuke Script | writes `{shot}_comp_{version}.nk` like Nuke Studio (Reads per track, a HiddenOUT for every track except those in "HiddenOUT except", AddTimeCode1, Write_exr). Then your ShotSetup (F3) incl. DasGrain Analyze runs in the background. Reads point to the copy or denoise if they run along or already exist. Existing .nk are skipped by 'Export'; 'Export + Overwrite' rewrites them after saving a backup `.bak_<date>` |
+| 03 Nuke Script Render | renders the existing scripts of the shots in the background (Write_exr), fixed version or Latest |
+| 04 Review MOV | render jobs in the render queue, DNxHD 220x or H.264, 1920x1080 |
+| 05 EXR Delivery | copies the whole sequence (or the cut) |
+| 06 JPG Thumbnails | first frame of the cut, longest edge 480 |
 
-Reihenfolge im Hintergrundfenster: erst alle Kopien, dann Denoise, dann ShotSetup (Analyze braucht die Frames).
+**03 Nuke Script Render** is its own step: renders the existing scripts of the selected shots in the background
+via `Write_exr`, either the `{version}` in row 03 (e.g. v00) or, with **Latest**, the highest existing script version per shot.
+A missing script is listed under Skipped. VFX Import > 03 Nuke Script Render then places the renders per shot
+frame accurate on track VFX (same version choice).
 
-## Export (einzelne Skripte)
+**Formats:** EXR Copy works for all image sequences (EXR, DPX, TIF, PNG, JPG …) with the cut plus source handles.
+Movie files (MOV, MP4, MXF), e.g. a long ref cut with Copy Cuts, are not copied: each piece is rendered by Nuke
+in the background as ProRes 422 Proxy (cut plus source handles, timecode kept, no color change) to
+`<copy folder>/{shot}_{track}.mov`. The Nuke script reads that piece, VFX Import replaces the cut pieces with it. Denoise only works on
+image sequences. VFX Import only brings in image sequences. Only clips on the tracks in the row's Tracks field are exported.
 
-Nachgebaut nach deinen Nuke-Studio-Presets. Die Projektwurzel wird aus dem Clip-Pfad gelesen
-(alles vor `\SCENES\`, also z.B. `X:\Constantin\JACKPOT`).
+Only one export is active at a time: one checkbox clears the others. For a Nuke script that points to the copy or denoise,
+export 00 EXR Copy or 01 Denoise first, then 02 Nuke Script. The Reads find the results on disk
+(a copy that is still running gets the full range too). Start ShotSetup with DasGrain Analyze only
+when the copy window is finished, Analyze needs all frames.
 
-**VFX Export Review MOVs** (wie `03_MOV_previews_H264` / `08_MOV_previews_for_EDIT`)
-* Legt pro Clip einen Render-Job an: Schnittbereich ohne Handles, Name = Versionsordner (`JPT_0001_030_v02.mov`).
-* Ziel: `<Projekt>\OUT\<TT-MM-JJJJ>_VFX-review\`
-* Standard: QuickTime H.264, 1920x1080. Für DNxHD wie im EDIT-Preset oben in `src/vfx_export.py`
-  `REVIEW_CODEC_MATCH = ("DNxHD 220x", "DNxHD 220")` setzen. Oder in Resolve ein eigenes Render-Preset speichern
-  und dessen Namen bei `REVIEW_PRESET` eintragen, dann gelten alle Einstellungen aus dem Preset.
-* Die Jobs landen in der Render Queue (Deliver-Page), dort "Render All". `AUTO_START_RENDER = True` rendert sofort.
-* Farbe: Gerendert wird mit dem Output Color Space des Projekts. Für Rec.709 wie in Nuke Studio
-  (ACES 2.0 SDR 100 nits) muss der in den Projekteinstellungen unter Color Management stehen.
-* Gerendert wird die Timeline im Schnittbereich. Liegen über dem VFX-Clip noch Titel oder Letterbox, sind die mit drin.
+## VFX Import (export structure)
 
-**VFX Export EXR Delivery** (wie `04_EXR_delivery`)
-* Kopiert die Dateien der aktiven Version 1:1 (keine Neuberechnung) nach
-  `<Projekt>\OUT\<TT-MM-JJJJ>_delivery\<Versionsordner>\`.
-* Die Kopie läuft per robocopy in einem eigenen Konsolenfenster, Resolve bleibt bedienbar.
-  Schon kopierte, unveränderte Dateien werden beim zweiten Mal übersprungen.
-* Standard ist die ganze Sequenz. `DELIVERY_MODE = "cut"` kopiert nur Schnittbereich plus `DELIVERY_HANDLES`.
-
-## Farbmanagement
-
-Passend zu deinem Nuke-Studio-Setup (OCIO ACES 2.0, VFX-EXRs in ACES2065-1, Review in Rec.709 SDR 100 nits):
-
-* **VFX Farbe Setup** setzt im offenen Projekt ACES 2.0,
-  Input Transform "No Input Transform" (Material ist schon ACES2065-1) und Output Transform Rec.709.
-  Die Color Science "DaVinci ACEScct" musst du vorher einmal von Hand setzen: Der Wechsel per Skript
-  hat Resolve 21.1 im Test abstürzen lassen, deshalb macht das Skript ihn bewusst nicht.
-  Jeder Wert wird zurückgelesen, das Popup zeigt, was geklappt hat.
-* **VFX Farbe als Standard speichern**: Projekt einmal von Hand perfekt einstellen, dann ausführen.
-  Ab dann setzt "VFX Farbe Setup" in jedem neuen Projekt genau diese Werte.
-* **VFX Farbe anzeigen** listet die aktuellen Werte, ändert nichts.
-
-Plates, die nicht ACES2065-1 sind (z.B. ARRI LogC4), bekommen ihren Input Transform per Rechtsklick im Media Pool
-(ACES Input Transform), damit die VFX-EXRs unverändert bleiben.
-
-## Installation
-
-`install.bat` doppelklicken. Kopiert die Skripte nach
-`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility`.
-Sie erscheinen dann auf allen Pages unter Workspace > Scripts.
-
-## Tastenkürzel
-
-Die Scripting-API hat keine Funktion für Tastenkürzel auf Skripte. Versuch es unter
-DaVinci Resolve > Keyboard Customization: oben rechts nach "VFX Version" suchen.
-Falls die Skripte dort nicht auftauchen, sag Bescheid, dann bauen wir eine andere Lösung
-(z.B. ein kleines schwebendes Panel mit Buttons).
-
-## Entwicklung
-
-* Logik nur in `src/vfx_versions_core.py` ändern, dann `python build.py` (erzeugt `dist/Utility/*.py`).
-* Offline-Tests mit echter Ordnerstruktur und nachgebauter Resolve-API: `python tests/test_versions.py` und `python tests/test_export.py`
-
-## Wipe und Clipnamen
-
-- **VFX Wipe an-aus**: schneidet bei den markierten Clips (sonst bei allen VFX-Clips der Timeline) die rechte Haelfte weg (Inspector > Cropping > Crop Right). Links laeuft die VFX-Version, rechts die Plate auf der Spur darunter, beides synchron und auf jeder Seite mit Zoom. Nochmal ausfuehren schaltet zurueck. Anteil ueber `WIPE_FRACTION`.
-- **VFX Clipnamen (ganze Timeline)**: benennt alle Timeline-Clips wie in Nuke Studio, also `JPT_0001_030_v02` statt `JPT_0001_030_v02.[1001-1100].exr`. Media-Pool-Clips und Dateien bleiben unveraendert.
-- Beim Versionieren wird der Clipname automatisch mitgezogen (`RENAME_CLIPS`).
+Like "Build Track from Export Structure" in Nuke Studio. After the export: **VFX > Import** (also in the VFX Panel)
+asks in a small dialog which exports to bring in: 00 EXR Copy, 01 Denoise, 03 Nuke Script Render, 05 EXR Delivery,
+several in one step (default: Copy and Denoise). Per preset it takes the selected clips, otherwise all
+clips on the tracks of the preset, and looks for the sequence in the target folder of the preset.
+**EXR Copy replaces** the clips directly on their track (same material, split pieces stay split, name stays).
+Denoise and Delivery go frame accurate onto `<track>_denoise` or `<track>_delivery`. If the track is missing,
+it is inserted directly above the original track (otherwise at the top, noted in the report).
+Nuke renders go onto track VFX, one clip per shot. The original stays, no relink.
+Occupied places, missing folders and too short ranges are listed in the report.
+The sequences go into the media pool under `VFX Versions/<Shot>`.
 
 ## Copy Cuts
 
-„VFX Copy Cuts“ fragt nach der Spur mit den Schnitten (z.B. VFX) und der Spur mit dem langen Referenz-File.
-Für jeden Schnitt wird das passende Stück der Referenz auf einer **neuen Spur** `<Referenzspur>_cuts` angelegt,
-an derselben Position und mit dem Namen des Schnitts (ohne Frames und Endung). Das Original bleibt unverändert.
-Schnitte ohne Referenz darunter oder nur teilweise abgedeckt stehen im Bericht.
+"VFX > Copy Cuts" asks for the track with the cuts (e.g. VFX) and the track with the long reference file.
+For each cut the matching piece of the reference is placed on a **new track** `<reference track>_cuts`,
+at the same position and with the name of the cut (without frames and extension). The original stays unchanged.
+Cuts without a reference below or only partly covered are listed in the report.
+
+## Wipe and clip names
+
+- **VFX > Wipe on-off**: crops the right half of the selected clips (otherwise of all VFX clips in the timeline) (Inspector > Cropping > Crop Right). The VFX version plays on the left, the plate on the track below on the right, both in sync and zoomable. Run again to switch back. Amount via `WIPE_FRACTION`.
+- **VFX > Clip Names (whole timeline)**: names all timeline clips like Nuke Studio, i.e. `JPT_0001_030_v02` instead of `JPT_0001_030_v02.[1001-1100].exr`. Media pool clips and files stay unchanged.
+- When versioning, the clip name follows automatically (`RENAME_CLIPS`).
+
+## Color management
+
+Matching the Nuke Studio setup (OCIO ACES 2.0, VFX EXRs in ACES2065-1, review in Rec.709 SDR 100 nits):
+
+* **VFX > Color Setup** sets ACES 2.0 in the open project,
+  input transform "No Input Transform" (material is already ACES2065-1) and output transform Rec.709.
+  You have to set the color science "DaVinci ACEScct" once by hand first: switching it by script
+  crashed Resolve 21.1 in testing, so the script deliberately does not do it.
+  Every value is read back, the popup shows what worked.
+* **VFX > Color Save as Default**: set up a project perfectly by hand once, then run it.
+  From then on "Color Setup" sets exactly these values in every new project.
+* **VFX > Color Show** lists the current values, changes nothing.
+
+Plates that are not ACES2065-1 (e.g. ARRI LogC4) get their input transform via right click in the media pool
+(ACES Input Transform), so the VFX EXRs stay unchanged.
+
+## Installation
+
+Double click `install.bat`. It copies the VFX Panel to
+`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility` and all other scripts
+into the subfolder `Utility\VFX` (old files there and old single files directly in Utility are removed).
+They then show up on all pages under Workspace > Scripts.
+
+## Keyboard shortcuts
+
+The scripting API has no function for keyboard shortcuts on scripts. Try
+DaVinci Resolve > Keyboard Customization: search for "VFX Version" at the top right.
+If the scripts do not show up there: the VFX Panel has all tools as buttons.
+
+## Development
+
+* Change code only in `src/`, then run `python build.py` (generates `dist/Utility/*.py`).
+* Offline tests with a real folder structure and a mocked Resolve API: `python tests/test_*.py`.
+* All names, UI texts and reports are in English (since 15.12.2026).
