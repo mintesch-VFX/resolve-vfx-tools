@@ -3767,7 +3767,9 @@ import time
 PANEL_WIDTH = 240
 PANEL_HEIGHT = 720          # wird auf die Bildschirmhoehe begrenzt
 PANEL_MARGIN = 8            # Abstand zum rechten Rand
-STAY_ON_TOP = True          # Panel bleibt ueber dem Resolve-Fenster
+STAY_ON_TOP = True          # Panel bleibt ueber dem Resolve-Fenster ...
+ONLY_OVER_RESOLVE = True    # ... aber nur solange Resolve vorne ist (Nuke & Co. liegen dann darueber)
+FOCUS_INTERVAL_MS = 400     # wie oft geprueft wird, welches Programm vorne ist
 LIVE_INFO = True            # Info zum Clip unter dem Playhead automatisch aktualisieren
 LIVE_INTERVAL_MS = 1500     # wie oft
 VERSION_CACHE_SEC = 10      # so lange wird ein Versionsordner nicht neu eingelesen (Netzlaufwerk schonen)
@@ -3911,6 +3913,100 @@ def work_area():
     except Exception:
         pass
     return 0, 0, 1920, 1040
+
+
+class ResolveFocus(object):
+    """Panel nur ueber Resolve: liegt ein anderes Programm vorne, kommt das Panel nach hinten,
+    ist Resolve (oder eins seiner Fenster) wieder vorne, liegt es wieder oben (21.12.2026, Min).
+    Nur Windows, sonst tut es nichts."""
+    HWND_TOPMOST, HWND_NOTOPMOST, HWND_BOTTOM = -1, -2, 1
+    FLAGS = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+
+    def __init__(self, title):
+        self.title = title
+        self.hwnd = None
+        self.pid = None
+        self.on_top = None
+        self.ok = os.name == "nt"
+        self.tries = 0
+
+    def _api(self):
+        import ctypes
+        from ctypes import wintypes
+        return ctypes, wintypes, ctypes.windll.user32, ctypes.windll.kernel32
+
+    def _exe(self, pid):
+        ctypes, wintypes, user32, kernel32 = self._api()
+        h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(1024)
+            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return os.path.basename(buf.value).lower()
+            return ""
+        finally:
+            kernel32.CloseHandle(h)
+
+    def _pid_of(self, hwnd):
+        ctypes, wintypes, user32, _k = self._api()
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        return int(pid.value)
+
+    def find(self):
+        """Panel-Fenster: sichtbares Fenster mit dem Panel-Titel, das zu Resolve gehoert."""
+        ctypes, wintypes, user32, _k = self._api()
+        found = []
+        proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def cb(hwnd, _lp):
+            if user32.IsWindowVisible(hwnd):
+                n = user32.GetWindowTextLengthW(hwnd)
+                if n == len(self.title):
+                    buf = ctypes.create_unicode_buffer(n + 1)
+                    user32.GetWindowTextW(hwnd, buf, n + 1)
+                    if buf.value == self.title:
+                        pid = self._pid_of(hwnd)
+                        if "resolve" in self._exe(pid):
+                            found.append((hwnd, pid))
+            return True
+        user32.EnumWindows(proto(cb), 0)
+        if found:
+            self.hwnd, self.pid = found[0]
+        return self.hwnd
+
+    def tick(self):
+        if not self.ok:
+            return
+        try:
+            if not self.hwnd:
+                self.tries += 1
+                if self.tries > 20 or not self.find():
+                    if self.tries > 20:
+                        self.ok = False
+                        panel_log("Focus: panel window not found, stays on top of everything")
+                    return
+                panel_log("Focus: panel window found")
+            ctypes, wintypes, user32, _k = self._api()
+            fg = user32.GetForegroundWindow()
+            if not fg:
+                return
+            want = self._pid_of(fg) == self.pid
+            if want == self.on_top:
+                return
+            user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                            ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+            if want:
+                user32.SetWindowPos(self.hwnd, wintypes.HWND(self.HWND_TOPMOST), 0, 0, 0, 0, self.FLAGS)
+            else:
+                user32.SetWindowPos(self.hwnd, wintypes.HWND(self.HWND_NOTOPMOST), 0, 0, 0, 0, self.FLAGS)
+                user32.SetWindowPos(self.hwnd, wintypes.HWND(self.HWND_BOTTOM), 0, 0, 0, 0, self.FLAGS)
+            self.on_top = want
+        except Exception as exc:
+            self.ok = False
+            panel_log("Focus: off after error {}".format(exc))
 
 
 def scale_area(area, dpi):
@@ -4129,6 +4225,16 @@ def show_panel(g):
         panel_log("No timer: {}".format(exc))
         timer = None
 
+    focus = ResolveFocus("VFX") if (STAY_ON_TOP and ONLY_OVER_RESOLVE) else None
+    focus_timer = None
+    if focus is not None and focus.ok:
+        try:
+            focus_timer = ui.Timer({"ID": "VFXPanelFocus", "Interval": FOCUS_INTERVAL_MS, "SingleShot": False})
+            disp.On.VFXPanelFocus.Timeout = lambda ev: focus.tick()
+        except Exception as exc:
+            panel_log("No focus timer: {}".format(exc))
+            focus_timer = None
+
     def set_enabled(on):
         for bid in button_ids:
             try:
@@ -4157,6 +4263,7 @@ def show_panel(g):
         while True:
             state["action"] = None
             _timer(timer, "Start")
+            _timer(focus_timer, "Start")
             try:
                 disp.RunLoop()
             except KeyError as exc:
@@ -4165,10 +4272,12 @@ def show_panel(g):
                 stray += 1
                 panel_log("Ignored stray event {}: {}".format(stray, exc))
                 _timer(timer, "Stop")
+                _timer(focus_timer, "Stop")
                 if stray < 20 and not state["closed"]:
                     continue
                 raise
             _timer(timer, "Stop")
+            _timer(focus_timer, "Stop")
             if state["closed"] or not state["action"]:
                 panel_log("End ({})".format("closed" if state["closed"] else "loop ended without action"))
                 break
