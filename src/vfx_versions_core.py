@@ -475,7 +475,51 @@ class ResolveSession(object):
         if selected:
             return selected
         cur = tl.GetCurrentVideoItem()
+        vers = self.versioned_under_playhead()
+        if vers is not None:
+            return [vers]
         return [cur] if cur else []
+
+    def _path_has_version(self, item):
+        """Cheap check without disk access: file name or its folder carries a version (v01 ...)."""
+        try:
+            mpi = self.current_mpi(item)
+            fp = (mpi.GetClipProperty("File Path") or "") if mpi else ""
+        except Exception:
+            return False
+        if not fp:
+            return False
+        return bool(last_version_token(os.path.basename(fp)) or
+                    last_version_token(os.path.basename(os.path.dirname(fp))))
+
+    def playhead_frame(self):
+        tl = self.timeline
+        try:
+            fps = float(tl.GetSetting("timelineFrameRate") or 24)
+            parts = [int(x) for x in str(tl.GetCurrentTimecode()).replace(";", ":").split(":")]
+            h, m, s, f = parts[-4:]
+            return int(((h * 60 + m) * 60 + s) * int(round(fps)) + f)
+        except Exception:
+            return None
+
+    def versioned_under_playhead(self):
+        """Topmost clip with a version under the playhead, also on tracks that are switched off.
+        GetCurrentVideoItem skips disabled tracks: with the VFX track off it returned the plate
+        and Version Up said 'no newer version' (21.12.2026)."""
+        tl = self.timeline
+        frame = self.playhead_frame()
+        if frame is None:
+            return None
+        for t in range((tl.GetTrackCount("video") or 0), 0, -1):
+            for it in tl.GetItemListInTrack("video", t) or []:
+                try:
+                    if not (it.GetStart() <= frame < it.GetEnd()):
+                        continue
+                except Exception:
+                    continue
+                if self._path_has_version(it):
+                    return it
+        return None
 
     @staticmethod
     def _is_video(item):

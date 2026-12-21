@@ -448,7 +448,7 @@ def show_panel(g):
             return
         try:
             session = ResolveSession(get_resolve(g))
-            item = session.timeline.GetCurrentVideoItem()
+            item = session.versioned_under_playhead() or session.timeline.GetCurrentVideoItem()
             lines, kind = clip_info(session, item, cache)
             text = info_html(lines, kind)
         except Exception as exc:
