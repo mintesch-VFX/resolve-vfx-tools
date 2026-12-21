@@ -22,7 +22,10 @@ import glob
 import json
 import os
 import re
+import shutil
+import struct
 import tempfile
+import time
 
 from vfx_versions_core import *  # noqa: F401,F403  BUILD:STRIP
 from vfx_versions_core import (Media, scan_dir, identify_media, display_name, last_version_token,  # BUILD:STRIP
@@ -34,27 +37,34 @@ from vfx_versions_core import (Media, scan_dir, identify_media, display_name, la
 # --------------------------------------------------------------------------------------
 
 DEFAULT_SETTINGS = {
-    "version": 1,
+    "version": 4,
     "projectroot": "",            # leer = alles vor \SCENES\ im Pfad des Clips
     "nuke_exe": "",               # leer = neueste C:\Program Files\Nuke17*\Nuke17*.exe
     "nuke_dir": r"G:\Meine Ablage\StockFootage\nuke_Min",
     "start_frame": 1001,
+    "prepare_steps": ["copy", "denoise", "nuke", "render"],  # Haken in Prepare Shots
     "presets": [
         {"id": "copy", "name": "00 EXR Copy", "on": False, "tracks": "BG",
          "path": "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}/{filename}",
-         "range": "cut", "handles": 0},
+         "range": "auto", "handles": 0},
         {"id": "denoise", "name": "01 Denoise", "on": False, "tracks": "BG",
          "path": "{projectroot}/SCENES/{shot}/FOOTAGE/{shot}_{track}_denoise/{filename}",
-         "range": "cut", "handles": 8,
+         "range": "auto", "handles": 0,
          "template": "{projectroot}/NK/denoise_vorlage.nk"},
-        {"id": "nuke", "name": "02 Nuke-Skript", "on": False, "tracks": "",
+        {"id": "nuke", "name": "02 Nuke Script", "on": False, "tracks": "",
          "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk",
          "write": "{projectroot}/SCENES/{shot}/OUT/{shot}_{version}/{shot}_{version}_####.exr",
-         "nkversion": "v01", "hidden": "BG, BG_denoise", "shotsetup": True},
-        {"id": "review", "name": "03 Review-MOV", "on": False, "tracks": "VFX",
+         "nkversion": "v01", "hidden_except": "", "shotsetup": True},
+        {"id": "render", "name": "03 Nuke Script Render", "on": False, "tracks": "",
+         "path": "{projectroot}/SCENES/{shot}/NK/{shot}_comp_{version}.nk", "nkversion": "v01",
+         "latest": False},
+        {"id": "review", "name": "04 Review MOV", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-review/{clip}.mov",
-         "codec": "DNxHD"},
-        {"id": "delivery", "name": "04 EXR Delivery", "on": False, "tracks": "VFX",
+         "resolution": "UHD"},
+        {"id": "edit", "name": "04b Edit MOV", "on": False, "tracks": "VFX",
+         "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-edit/{clip}.mov",
+         "codec": "DNxHD", "resolution": "UHD"},
+        {"id": "delivery", "name": "05 EXR Delivery", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_delivery/{clip}/{filename}",
          "range": "full", "handles": 0},
         {"id": "thumbs", "name": "06 JPG Thumbnails", "on": False, "tracks": "BG",
@@ -63,8 +73,20 @@ DEFAULT_SETTINGS = {
 }
 
 PRESET_IDS = [p["id"] for p in DEFAULT_SETTINGS["presets"]]
-RANGES = [("cut", "Schnitt"), ("full", "ganze Datei")]
-CODECS = {"DNxHD": ("DNxHD 220x", "DNxHR HQX", "DNxHD"), "H.264": ("H.264", "H264")}
+RANGES = [("auto", "Cut + source handles"), ("cut", "Cut only"), ("full", "Whole file")]
+# "auto": alles, was die Quelle vor und nach dem Schnitt hat, hoechstens so viele Frames je Seite
+# (Schutz bei langen Kamera-Originalen). Das Feld Handles gilt dann nicht.
+AUTO_HANDLES_MAX = 48
+CODECS = {"DNxHD": ("DNxHD 220x", "220x", "DNxHD"), "H.264": ("H.264", "H264")}
+# DNxHD gibt es nur bis 1920x1080; in UHD wird daraus DNxHR HQX (10 Bit, wie 220x in HD).
+CODECS_UHD = {"DNxHD": ("DNxHR HQX", "HQX", "DNxHR HQ", "DNxHR"), "H.264": ("H.264", "H264")}
+# MOV-Aufloesung: (Schluessel, Breite, Hoehe, Anzeige). 16:9 wie bisher. Resolve skaliert aus der
+# Quelle, ein 4K-MOV kommt also aus den vollen Plates und nicht aus einer HD-Timeline.
+RESOLUTIONS = [("UHD", 3840, 2160, "4K UHD 3840x2160"), ("HD", 1920, 1080, "HD 1920x1080")]
+# Review-MOV so, dass OpenReview nur umpackt statt neu zu kodieren (wie das Nuke-Studio-Preset in
+# der OpenReview-README): H.264 High 4:2:0 8 Bit, kein Ton, Bitrate in kbit/s je Hoehe.
+REVIEW_BITRATE = {2160: 80000, 1080: 30000}
+OPENREVIEW_MAX_GOP = 48
 GENERIC_DIRS = {"footage", "in", "out", "plates", "plate", "scenes", "exr", "dpx", "raw", "ocf", "vfx",
                 "shots", "media", "renders", "render", "comp", "nk", "denoise", "bg", "fg"}
 CAMERA_RE = re.compile(r"^[A-Z]\d{3}(C\d{3}|_C\d{3})", re.IGNORECASE)
@@ -79,6 +101,34 @@ def settings_path():
                         "vfx_export_presets.json")
 
 
+def project_key(project):
+    """Dateiname fuer die Einstellungen eines Resolve-Projekts: Name plus ID (Namen koennen doppelt sein)."""
+    try:
+        name = project.GetName() or "Projekt"
+    except Exception:
+        name = "Projekt"
+    try:
+        uid = project.GetUniqueId() or ""
+    except Exception:
+        uid = ""
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "Projekt"
+    return safe + ("_" + re.sub(r"[^A-Za-z0-9]+", "", uid)[:12] if uid else "")
+
+
+def project_settings_path(project):
+    return os.path.join(os.path.dirname(settings_path()), "projects", project_key(project) + ".json")
+
+
+def load_project_settings(project):
+    """Einstellungen fuer ein Projekt: eigene, sonst die Standard-Einstellungen.
+    Liefert (settings, 'projekt' oder 'standard')."""
+    if project is not None:
+        path = project_settings_path(project)
+        if os.path.isfile(path):
+            return load_settings(path), "projekt"
+    return load_settings(), "standard"
+
+
 def merge_settings(saved):
     """Gespeicherte Werte ueber die Voreinstellungen legen (neue Felder bleiben erhalten)."""
     out = _copy.deepcopy(DEFAULT_SETTINGS)
@@ -90,8 +140,21 @@ def merge_settings(saved):
     by_id = {p.get("id"): p for p in saved.get("presets", []) if isinstance(p, dict)}
     for p in out["presets"]:
         for k, v in by_id.get(p["id"], {}).items():
-            if k in p:
+            if k in p and k != "name":  # Namen kommen immer aus dem Code (seit 15.12. Englisch)
                 p[k] = v
+    # Version 2 (15.12.2026): Copy und Denoise nehmen automatisch die Handles der Quelle
+    if int(saved.get("version", 1) or 1) < 2:
+        for p in out["presets"]:
+            if p["id"] in ("copy", "denoise"):
+                p["range"] = "auto"
+    # Version 3 (15.12.2026): Rendern ist ein eigener Schritt (05 Nuke rendern), nicht mehr Teil von 02
+    if int(saved.get("version", 1) or 1) < 3:
+        nk = next(p for p in out["presets"] if p["id"] == "nuke")
+        rp = next(p for p in out["presets"] if p["id"] == "render")
+        if "render" not in by_id:
+            rp["nkversion"] = nk.get("nkversion", "v01")
+            rp["path"] = nk.get("path", rp["path"])
+    out["version"] = DEFAULT_SETTINGS["version"]
     # 99 war das stille Qt-Maximum der alten Fenster-Version, kein echter Wert
     if out.get("start_frame") == 99:
         out["start_frame"] = DEFAULT_SETTINGS["start_frame"]
@@ -161,13 +224,26 @@ def _strip_version(name):
     return (name[:m.start()].rstrip("._-") + name[m.end():]).rstrip("._- ")
 
 
+# Endungen, die Build Track und Denoise an Clip- und Spurnamen haengen (JPT_0001_010_BG_copy)
+DERIVED_SUFFIXES = ["denoise", "copy", "delivery"]
+
+
+def _strip_all_suffixes(name, tracks):
+    """Spur- und Build-Track-Endungen abschneiden, bis nichts mehr passt (BG_copy, BG_denoise ...)."""
+    keys = list(tracks or []) + DERIVED_SUFFIXES
+    while True:
+        s = _strip_track_suffix(name, keys)
+        if s == name:
+            return s
+        name = s
+
+
 def shot_for(clip, media_dir, tracks, scenes="SCENES"):
-    """Shotname: aus dem Clipnamen; bei Kameranamen (A001C003) aus den Ordnern."""
+    """Shotname: aus dem Clipnamen; bei Kameranamen (A001C003) aus den Ordnern.
+    Wie in Nuke Studio gehoeren alle Clips mit gleichem Shotnamen zu einem Shot, egal auf welcher Spur."""
     name = clip or ""
     if name and not is_camera_name(name):
-        s = _strip_track_suffix(_strip_version(name), tracks)
-        s = _strip_track_suffix(s, ["denoise"])
-        s = _strip_track_suffix(s, tracks)
+        s = _strip_all_suffixes(_strip_version(name), tracks)
         if s:
             return s
     parts = os.path.normpath(media_dir or "").replace("\\", "/").split("/")
@@ -180,8 +256,7 @@ def shot_for(clip, media_dir, tracks, scenes="SCENES"):
         if not p or p.endswith(":") or is_camera_name(p) or p.lower() in GENERIC_DIRS:
             continue
         if "_" in p and re.search(r"\d", p):
-            s = _strip_track_suffix(_strip_version(p), tracks)
-            return _strip_track_suffix(s, ["denoise"]) or p
+            return _strip_all_suffixes(_strip_version(p), tracks) or p
     return name or "shot"
 
 
@@ -262,9 +337,50 @@ def source_range(clip, mode, handles):
         return None
     if mode == "full":
         return media.first, media.last
+    if mode == "auto":
+        handles = AUTO_HANDLES_MAX
     first = media.first + int(clip["left"]) - int(handles)
     last = media.first + int(clip["left"]) + int(clip["duration"]) - 1 + int(handles)
     return max(first, media.first), min(last, media.last)
+
+
+def _int(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def is_movie(media):
+    return media is not None and not media.is_sequence and media.ext.lower() in MOVIE_EXTS
+
+
+def movie_range(clip, mode):
+    """Movie files (long ref QuickTime): frames in Nuke numbering (1 = first frame of the file),
+    cut plus the handles the file has (auto), the cut only, or the whole file."""
+    n = int(clip.get("frames") or 0)
+    cut_in = int(clip["left"]) + 1
+    cut_out = cut_in + int(clip["duration"]) - 1
+    if mode == "full" and n:
+        return 1, n
+    if mode == "auto":
+        head = min(AUTO_HANDLES_MAX, cut_in - 1)
+        tail = min(AUTO_HANDLES_MAX, n - cut_out) if n else 0
+        return cut_in - head, cut_out + max(tail, 0)
+    return cut_in, cut_out
+
+
+def movie_piece_target(target, clip):
+    """A movie source is not copied whole: its piece goes to <folder>/<shot>_<track>.mov (ProRes Proxy)."""
+    name = "{}_{}.mov".format(clip.get("shot") or "shot", clip.get("track") or "track")
+    return os.path.join(os.path.dirname(target), name).replace("\\", "/")
 
 
 def split_tracks(text):
@@ -292,15 +408,17 @@ class Task(object):
                 self.problem or self.target]
 
 
-KIND_LABEL = {"copy": "EXR Copy", "denoise": "Denoise", "nuke": "Nuke-Skript", "review": "Review-MOV",
-              "delivery": "EXR Delivery", "thumbs": "Thumbnail"}
+KIND_LABEL = {"copy": "EXR Copy", "denoise": "Denoise", "nuke": "Nuke Script", "review": "Review MOV",
+              "edit": "Edit MOV",
+              "delivery": "EXR Delivery", "thumbs": "Thumbnail",
+              "render": "Nuke Render"}
 
 
 def _target(template, clip, version=None):
     path, missing = fill_tokens(template, context_for(clip, version_override=version))
     problem = None
     if missing:
-        problem = "Token ohne Wert: " + ", ".join("{" + m + "}" for m in missing)
+        problem = "token without value: " + ", ".join("{" + m + "}" for m in missing)
     return path, problem
 
 
@@ -317,19 +435,32 @@ def plan(clips, settings, exists=os.path.exists):
                 continue
             target, problem = _target(p["path"], c)
             if c["media"] is None:
-                problem = problem or "keine Datei auf der Platte gefunden"
-            rng = source_range(c, p.get("range", "cut"), p.get("handles", 0)) if c["media"] else None
+                problem = problem or "no file found on disk"
+            rng = source_range(c, p.get("range", "cut"), 0) if c["media"] else None
             extra = {"range": rng}
+            if pid == "copy" and is_movie(c["media"]):
+                target = movie_piece_target(target, c)
+                extra = {"range": movie_range(c, p.get("range", "cut")), "piece": True}
+                if os.path.normcase(os.path.normpath(target)) == os.path.normcase(os.path.normpath(c["media"].pattern())):
+                    problem = problem or "already the rendered piece"
             if pid == "denoise":
                 tpl, prob2 = _target(p.get("template", ""), c)
                 extra["template"] = tpl
                 if not problem and not prob2 and not exists(tpl):
-                    problem = "Denoise-Vorlage fehlt: " + tpl
+                    problem = "denoise template missing: " + tpl
                 problem = problem or prob2
+                if c["media"] is not None and not c["media"].is_sequence:
+                    problem = problem or "denoise only works on image sequences, not on " + c["media"].ext
+                folder = os.path.dirname(target)
+                if not problem and exists(folder) and any(m.is_sequence for m in scan_dir(folder)):
+                    problem = "denoise already exists, not overwritten: " + folder
+                    extra["exists"] = True
             tasks.append(Task(KIND_LABEL[pid], c, target, problem=problem, pid=pid, **extra))
     if "nuke" in on:
         tasks += plan_nuke(clips, settings, on, exists)
-    for pid in ("review", "thumbs"):
+    if "render" in on:
+        tasks += plan_render(clips, settings, on["render"], exists)
+    for pid in ("review", "edit", "thumbs"):
         if pid not in on:
             continue
         p = on[pid]
@@ -341,7 +472,7 @@ def plan(clips, settings, exists=os.path.exists):
             if target in seen:
                 if pid == "thumbs":
                     continue
-                problem = problem or "gleicher Dateiname wie ein anderer Clip, wuerde ihn ueberschreiben"
+                problem = problem or "same file name as another clip, would overwrite it"
             seen.add(target)
             tasks.append(Task(KIND_LABEL[pid], c, target, problem=problem, pid=pid))
     return tasks
@@ -363,6 +494,18 @@ def read_source(c, settings, on, exists):
         p = preset(settings, "denoise")
         cands.append(("denoise", base, p))
     cands.append(("copy", c, preset(settings, "copy")))
+    if is_movie(media):
+        # long ref movie: the ProRes piece from EXR Copy, if it runs along or exists
+        p = preset(settings, "copy")
+        target, missing = fill_tokens(p["path"], context_for(c))
+        if not missing:
+            piece = movie_piece_target(target, c)
+            if (("copy" in on and track_matches(c["track"], p.get("tracks"))) or exists(piece)) \
+                    and os.path.normcase(os.path.normpath(piece)) != os.path.normcase(os.path.normpath(media.pattern())):
+                a, b = movie_range(c, p.get("range", "cut"))
+                return piece, (1, b - a + 1), a - 1
+        n = int(c.get("frames") or 0)
+        return media.pattern().replace("\\", "/"), ((1, n) if n else None), 0
     for pid, cc, p in cands:
         target, missing = fill_tokens(p["path"], context_for(cc))
         if missing:
@@ -370,22 +513,99 @@ def read_source(c, settings, on, exists):
         running = pid in on and track_matches(cc["track"], p.get("tracks"))
         folder = os.path.dirname(target)
         if running:
-            rng = source_range(c, p.get("range", "cut"), p.get("handles", 0))
-            return target, rng
+            rng = source_range(c, p.get("range", "cut"), 0)
+            return target, rng, 0
         if exists(folder):
             found = [m for m in scan_dir(folder) if m.is_sequence]
             if found:
                 m = found[0]
-                return filename_pattern(m), (m.first, m.last)
+                rng = (m.first, m.last)
+                want = source_range(c, p.get("range", "cut"), 0) if media is not None else None
+                # Liegt das Gefundene innerhalb dessen, was die Kopie liefern soll, laeuft sie evtl. noch
+                # im Hintergrund: dann den vollen Bereich nehmen statt halb kopierter Frames.
+                if want and want[0] <= m.first and m.last <= want[1]:
+                    rng = tuple(want)
+                return filename_pattern(m), rng, 0
     if media is None:
-        return None, None
+        return None, None, 0
     if media.is_sequence:
-        return filename_pattern(media), (media.first, media.last)
-    return media.pattern().replace("\\", "/"), None
+        return filename_pattern(media), (media.first, media.last), 0
+    return media.pattern().replace("\\", "/"), None, 0
 
 
 def filename_pattern(media):
     return (os.path.join(media.dir, filename_token(media))).replace("\\", "/")
+
+
+def render_preset_as_nuke(settings, rp):
+    """02-Preset mit Pfad, Version und Spuren aus 05 (Write-Vorlage bleibt die aus 02)."""
+    return dict(preset(settings, "nuke"), path=rp.get("path", ""), nkversion=rp.get("nkversion") or "v01",
+                tracks=rp.get("tracks", ""))
+
+
+VERSION_MARK = "\x00VER\x00"
+
+
+def latest_version(template, clip):
+    """Highest existing {version} (v00, v01 ...) for this shot, or None."""
+    pattern, missing = fill_tokens(template, context_for(clip, version_override=VERSION_MARK))
+    if missing or VERSION_MARK not in pattern:
+        return None
+    rx = re.compile("^" + re.escape(pattern.replace("\\", "/")).replace(re.escape(VERSION_MARK), r"(v\d+)") + "$",
+                    re.I)
+    best = None
+    for path in glob.glob(pattern.replace(VERSION_MARK, "v*")):
+        m = rx.match(path.replace("\\", "/"))
+        if m and len(set(g.lower() for g in m.groups())) == 1:
+            num = int(m.group(1)[1:])
+            if best is None or num > best[0]:
+                best = (num, m.group(1))
+    return best[1] if best else None
+
+
+def plan_render(clips, settings, rp, exists):
+    """03 Nuke Script Render: render the existing .nk of the chosen shots in the background (Write_exr).
+    latest: per shot the highest existing version instead of the fixed one."""
+    tasks = []
+    pn = render_preset_as_nuke(settings, rp)
+    for t in plan_nuke(clips, settings, {"nuke": pn}, exists):
+        target, write, ver = t.target, t.extra.get("write"), t.extra.get("version")
+        problem = None if t.extra.get("exists") else (t.problem or "Nuke script missing: " + t.target)
+        if rp.get("latest"):
+            found = latest_version(pn["path"], t.clip)
+            if found:
+                ver = found
+                target, p1 = _target(pn["path"], t.clip, ver)
+                write, p2 = _target(pn.get("write", ""), t.clip, ver)
+                problem = p1 or p2
+            else:
+                problem = t.problem if t.problem and "already exists" not in t.problem else \
+                    "no Nuke script found for " + t.clip["shot"]
+        tasks.append(Task(KIND_LABEL["render"], t.clip, target, problem=problem, pid="render",
+                          write=write, version=ver))
+    return tasks
+
+
+def denoise_reads(group, settings, on, exists, running=()):
+    """Denoise-Reads, auch wenn die _denoise-Spur (noch) nicht in der Timeline liegt:
+    wenn Denoise in diesem Lauf mitlaeuft oder der Denoise-Ordner schon existiert."""
+    p = preset(settings, "denoise")
+    have = {(c.get("track") or "").lower() for c in group}
+    extra = []
+    for c in group:
+        track = c.get("track") or ""
+        if track.lower().endswith("_denoise") or (track + "_denoise").lower() in have:
+            continue
+        if not track_matches(track, p.get("tracks")) or c.get("media") is None or not c["media"].is_sequence:
+            continue
+        target, missing = fill_tokens(p["path"], context_for(c))
+        if missing:
+            continue
+        if ("denoise" in on and any(c is r for r in running)) or exists(os.path.dirname(target)):
+            extra.append(dict(c, track=track + "_denoise", track_index=c["track_index"] - 0.5,
+                              item=None, items=None))
+            have.add((track + "_denoise").lower())
+    return extra
 
 
 def plan_nuke(clips, settings, on, exists):
@@ -403,18 +623,21 @@ def plan_nuke(clips, settings, on, exists):
         target, problem = _target(p["path"], m, ver)
         write, prob2 = _target(p.get("write", ""), m, ver)
         problem = problem or prob2
+        exists_already = False
         if not problem and exists(target):
-            problem = "existiert schon, wird nicht ueberschrieben: " + target
+            problem = "already exists, not overwritten: " + target
+            exists_already = True
         group = [c for c in allclips if c["shot"] == m["shot"] and _overlaps(c, m)]
         if m not in group:
             group.append(m)
+        group += denoise_reads(group, settings, on, exists, clips)
         group.sort(key=lambda c: -c["track_index"])
         reads = []
         for c in group:
-            path, rng = read_source(c, settings, on, exists)
-            reads.append({"clip": c, "path": path, "range": rng})
+            path, rng, shift = read_source(c, settings, on, exists)
+            reads.append({"clip": c, "path": path, "range": rng, "shift": shift})
         tasks.append(Task(KIND_LABEL["nuke"], m, target, problem=problem, pid="nuke",
-                          write=write, reads=reads, version=ver))
+                          write=write, reads=reads, version=ver, exists=exists_already))
     return tasks
 
 
@@ -490,7 +713,8 @@ def nuke_script(task, settings, fps=24):
     fps_s = ("%g" % float(fps))
     out = ["#! C:/Program Files/Nuke17.0v2/nuke-17.0.2.dll -nx", "version " + NK_VERSION]
     out.append(ROOT_TEMPLATE.format(name=_q(task.target), first=first, last=last, w=w, h=h, fps=fps_s))
-    hidden = [t.lower() for t in split_tracks(preset(settings, "nuke").get("hidden"))]
+    # every track gets a HiddenOUT, except the tracks listed in "HiddenOUT except" (e.g. REF)
+    no_hidden = [t.lower() for t in split_tracks(preset(settings, "nuke").get("hidden_except"))]
     n = len(task.extra["reads"])
     x0 = 140
     last_x = x0 + 410 * (n - 1)
@@ -504,7 +728,9 @@ def nuke_script(task, settings, fps=24):
         x = x0 + 410 * i
         rfirst, rlast = r["range"] if r["range"] else (1, 1)
         # Bild der Quelle beim Schnitt-Anfang des Shots
-        src_in = (c["media"].first if c["media"] else rfirst) + int(c["left"]) + int(m["start"] - c["start"])
+        # movies count from frame 1 in Nuke; shift = frames the rendered piece drops at its head
+        base = c["media"].first if c["media"] and c["media"].is_sequence else 1
+        src_in = base + int(c["left"]) - int(r.get("shift") or 0) + int(m["start"] - c["start"])
         start_at = start - (src_in - rfirst)
         if c is m or master_tc is None:
             tc_frame = start_at
@@ -526,8 +752,8 @@ def nuke_script(task, settings, fps=24):
                    "  {{set hiero/clip {clip}}}\n }}\n name ModifyMetaData{i}\n xpos {x}\n ypos 346\n}}".format(
                        shot=_q(m["shot"]), track=_q(c["track"]), clip=_q(c["clip"]), i=i + 1, x=x))
         y = 386
-        if (c["track"] or "").lower() in hidden:
-            out.append(HIDDEN_OUT.format(track=c["track"], x=x, y=y).rstrip("\n"))
+        if (c["track"] or "").lower() not in no_hidden:
+            out.append(HIDDEN_OUT.format(track=node_name(c["track"]), x=x, y=y).rstrip("\n"))
             y += 40
         if r["range"]:
             out.append("TimeClip {{\n time \"\"\n first {f}\n last {l}\n frame_mode \"start at\"\n frame {f}\n"
@@ -553,17 +779,41 @@ def nuke_script(task, settings, fps=24):
 # --------------------------------------------------------------------------------------
 
 NUKE_RUNNER = r'''# -*- coding: utf-8 -*-
-# Von "VFX Export" erzeugt. Laeuft in Nuke im Terminalmodus: Nuke.exe -t runner.py jobs.json
+# Von "VFX Export" erzeugt. Laeuft in Nuke im Terminalmodus: Nuke.exe -t -i runner.py jobs.json (-i: normale Lizenz statt Render-Lizenz)
 import json, os, sys, traceback
 import nuke
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     cfg = json.load(fh)
-for p in cfg.get("plugin_paths", []):
+import re
+import __main__
+
+
+def _add_path(p):
     if os.path.isdir(p):
         nuke.pluginAddPath(p)
         if p not in sys.path:
             sys.path.append(p)
+
+
+for p in cfg.get("plugin_paths", []):
+    _add_path(p)
+# Wie Nuke mit GUI: alle Pfade, die init.py und menu.py aus nuke_Min eintragen (relativ zu nuke_Min)
+_nd = cfg.get("nuke_dir") or ""
+for _f in ("init.py", "menu.py"):
+    try:
+        with open(os.path.join(_nd, _f), "r", encoding="utf-8", errors="replace") as fh:
+            for m in re.finditer(r"^\s*nuke\.pluginAddPath\(\s*['\"]([^'\"]+)['\"]", fh.read(), re.M):
+                _add_path(os.path.normpath(os.path.join(_nd, m.group(1))))
+    except Exception:
+        pass
+# Knob-Skripte (z.B. btn_reconAll in HiddenIN) laufen im Namensraum von __main__. Im GUI-Nuke
+# importiert menu.py diese Module dort, im Terminalmodus nicht, also hier nachholen.
+for _mod in cfg.get("main_modules", []):
+    try:
+        setattr(__main__, _mod, __import__(_mod))
+    except Exception as exc:
+        print("module %s not loaded: %s" % (_mod, exc))
 
 _toNode = nuke.toNode
 
@@ -601,7 +851,7 @@ def denoise(job):
     reads = [n for n in nuke.allNodes("Read")]
     writes = [n for n in nuke.allNodes("Write")]
     if len(reads) != 1 or len(writes) != 1:
-        raise RuntimeError("Vorlage braucht genau einen Read und einen Write (gefunden: %d/%d)"
+        raise RuntimeError("template needs exactly one Read and one Write (found: %d/%d)"
                            % (len(reads), len(writes)))
     r, w = reads[0], writes[0]
     a, b = job["first"], job["last"]
@@ -628,23 +878,78 @@ def shotsetup(job):
     import ShotSetup
     ShotSetup.cleanup_and_move()
     if nuke.toNode("DasGrain1") is None:
-        raise RuntimeError("ShotSetup hat SETUP_FRW_04.nk nicht eingefuegt, Skript bleibt unveraendert")
-    nuke.scriptSave()
+        raise RuntimeError("ShotSetup did not insert SETUP_FRW_04.nk, script left unchanged")
+    # scriptSave() speichert im Terminalmodus nicht zuverlaessig, deshalb ausdruecklich unter dem Pfad
+    nuke.scriptSaveAs(job["nk"], overwrite=1)
+    with open(job["nk"], "r", encoding="utf-8", errors="replace") as fh:
+        if "DasGrain1" not in fh.read():
+            raise RuntimeError("saved script contains no DasGrain1")
 
+
+def render(job):
+    nuke.scriptClear()
+    nuke.scriptOpen(job["nk"])
+    w = nuke.toNode(job.get("write") or "Write_exr")
+    if w is None:
+        raise RuntimeError("no Write node %s in the script" % job.get("write"))
+    a = int(nuke.root()["first_frame"].value())
+    b = int(nuke.root()["last_frame"].value())
+    try:
+        w["create_directories"].setValue(True)
+    except Exception:
+        pass
+    d = os.path.dirname(w["file"].evaluate(a) or "")
+    if d and not os.path.isdir(d):
+        os.makedirs(d)
+    print("    rendering %s %d-%d" % (w["file"].value(), a, b))
+    nuke.execute(w, a, b)
+
+
+def movpiece(job):
+    """Piece of a long movie (ref) as ProRes 422 Proxy, frame accurate, timecode kept, no color change."""
+    nuke.scriptClear()
+    r = nuke.nodes.Read(file=job["src"])
+    n = int(job["frames"])
+    # In -t mode a new Read does not know the length of a movie: set it, otherwise every frame is frame 1
+    for k, v in (("first", 1), ("last", n), ("origfirst", 1), ("origlast", n), ("origset", True), ("raw", True)):
+        r[k].setValue(v)
+    if job.get("fps"):
+        nuke.root()["fps"].setValue(job["fps"])
+    d = os.path.dirname(job["dst"])
+    if d and not os.path.isdir(d):
+        os.makedirs(d)
+    w = nuke.nodes.Write(file=job["dst"])
+    w["file_type"].setValue("mov")
+    w["mov64_codec"].setValue("appr")
+    w["mov_prores_codec_profile"].setValue("ProRes 4:2:2 Proxy 10-bit")
+    w["raw"].setValue(True)
+    if job.get("fps"):
+        w["mov64_fps"].setValue(job["fps"])
+    w.setInput(0, r)
+    print("    rendering %s %d-%d" % (job["dst"], job["first"], job["last"]))
+    nuke.execute(w, int(job["first"]), int(job["last"]))
+
+
+RUNNERS = {"denoise": lambda j: denoise(j), "shotsetup": lambda j: shotsetup(j), "render": lambda j: render(j),
+           "movpiece": lambda j: movpiece(j)}
 
 for job in cfg["jobs"]:
     print("")
     print("=== %s: %s" % (job["type"], job.get("label", "")))
     try:
-        (denoise if job["type"] == "denoise" else shotsetup)(job)
-        print("    fertig")
+        RUNNERS[job["type"]](job)
+        print("    done")
     except Exception:
         fails += 1
         traceback.print_exc()
-        print("    FEHLER bei %s" % job.get("label", ""))
+        print("    ERROR in %s" % job.get("label", ""))
 print("")
-print("Nuke-Jobs fertig, Fehler: %d" % fails)
+print("Nuke jobs finished, errors: %d" % fails)
 '''
+
+
+# Module, die Mins menu.py in Nuke importiert und auf die Knob-Skripte im Setup zugreifen
+NUKE_MAIN_MODULES = ("nukescripts", "HiddenThings", "ShotSetup", "dcSwitch", "readwrite", "alignNodes", "outputsRGB")
 
 
 def find_nuke(settings):
@@ -692,9 +997,17 @@ def write_batch(tasks, settings, workdir):
     for t in tasks:
         if t.problem:
             continue
-        if t.extra.get("pid") in ("copy", "delivery"):
+        if t.extra.get("pid") in ("copy", "delivery") and not t.extra.get("piece"):
             ls, _n = copy_lines(t, t.kind)
             lines += ls
+    for t in tasks:
+        # movie source (long ref): render the piece as ProRes Proxy instead of copying the whole file
+        if t.problem or not t.extra.get("piece"):
+            continue
+        a, b = t.extra["range"]
+        jobs.append({"type": "movpiece", "label": "{} {}".format(t.clip["clip"], t.clip["track"]),
+                     "src": t.clip["media"].pattern().replace("\\", "/"), "dst": t.target, "first": a, "last": b,
+                     "frames": int(t.clip.get("frames") or b), "fps": float(t.clip.get("fps") or 0)})
     for t in tasks:
         if t.problem or t.extra.get("pid") != "denoise":
             continue
@@ -707,19 +1020,24 @@ def write_batch(tasks, settings, workdir):
         if t.problem or t.extra.get("pid") != "nuke" or not preset(settings, "nuke").get("shotsetup"):
             continue
         jobs.append({"type": "shotsetup", "label": os.path.basename(t.target), "nk": t.target})
+    for t in tasks:
+        # 05 Nuke rendern: eigener Schritt, nur vorhandene Skripte
+        if t.problem or t.extra.get("pid") != "render":
+            continue
+        jobs.append({"type": "render", "label": os.path.basename(t.target), "nk": t.target, "write": "Write_exr"})
     if jobs:
         nuke_dir = settings.get("nuke_dir") or ""
         cfg = {"plugin_paths": [p for p in (nuke_dir, os.path.join(nuke_dir, "Scripts")) if p],
-               "jobs": jobs}
+               "nuke_dir": nuke_dir, "main_modules": list(NUKE_MAIN_MODULES), "jobs": jobs}
         job_file = os.path.join(workdir, "nuke_jobs.json")
         runner = os.path.join(workdir, "vfx_nuke_runner.py")
         with open(job_file, "w", encoding="utf-8") as fh:
             json.dump(cfg, fh, indent=2, ensure_ascii=False)
         with open(runner, "w", encoding="utf-8") as fh:
             fh.write(NUKE_RUNNER)
-        lines += ["echo.", "echo Nuke im Hintergrund: {} Jobs".format(len(jobs)),
-                  '"{}" -t "{}" "{}"'.format(find_nuke(settings), runner, job_file)]
-    lines += ["echo.", "echo Fertig.", "pause"]
+        lines += ["echo.", "echo Nuke in the background: {} jobs".format(len(jobs)),
+                  '"{}" -t -i "{}" "{}"'.format(find_nuke(settings), runner, job_file)]
+    lines += ["echo.", "echo Done.", "pause"]
     if len(lines) <= 8 and not jobs:
         return None, jobs
     bat = os.path.join(workdir, "vfx_export.bat")
@@ -755,6 +1073,7 @@ def merge_pieces(clips):
         if (prev is not None and key(prev) == key(c) and prev["end"] == c["start"]
                 and int(c["left"]) == int(prev["left"]) + int(prev["duration"])):
             merged = dict(prev)
+            merged["items"] = prev.get("items", [prev.get("item")]) + [c.get("item")]
             merged["end"] = c["end"]
             merged["duration"] = c["end"] - prev["start"]
             merged["pieces"] = prev.get("pieces", 1) + 1
@@ -762,6 +1081,27 @@ def merge_pieces(clips):
         else:
             out.append(c)
     return out
+
+
+def unify_shots(clips):
+    """Layer clips named <shot>_<anything> (JPT_0001_010_L1, JPT_0001_010_smoke) join the shot
+    JPT_0001_010 if another clip in the timeline has exactly that shot name."""
+    shots = set(c["shot"] for c in clips if c.get("shot"))
+    for c in clips:
+        name = c.get("shot") or ""
+        best = None
+        for s in shots:
+            if s != name and name.startswith(s) and name[len(s):len(s) + 1] in ("_", " ", "-", ".") \
+                    and (best is None or len(s) > len(best)):
+                best = s
+        if best:
+            c["shot"] = best
+    return clips
+
+
+def node_name(text):
+    """Nuke node names: letters, digits and _ only (track 'Layer 1' -> 'Layer_1')."""
+    return re.sub(r"\W", "_", str(text or "")).strip("_") or "track"
 
 
 def collect_clips(session, settings, selected_only=None):
@@ -805,7 +1145,8 @@ def collect_clips(session, settings, selected_only=None):
                 "shot": shot_for(clip, mdir, names),
                 "root": project_root(mdir, settings.get("projectroot") or ""),
                 "version": tok.group(0) if tok else None,
-                "resolution": _resolution(props), "start_tc": props.get("Start TC")}
+                "resolution": _resolution(props), "start_tc": props.get("Start TC"),
+                "frames": _int(props.get("Frames")), "fps": _float(props.get("FPS"))}
 
     def uid(item):
         try:
@@ -813,52 +1154,376 @@ def collect_clips(session, settings, selected_only=None):
         except Exception:
             return id(item)
 
-    raw = [info(i) for i in all_items]
+    raw = unify_shots([info(i) for i in all_items])
     by_uid = {uid(c["item"]): c for c in raw}
     all_clips = merge_pieces(raw)
     if selected:
         chosen = merge_pieces([by_uid.get(uid(i)) or info(i) for i in selected])
-        return chosen, all_clips, "markierte Clips ({})".format(len(chosen))
-    return all_clips, all_clips, "ganze Timeline ({} Clips)".format(len(all_clips))
+        return chosen, all_clips, "selected clips ({})".format(len(chosen))
+    return all_clips, all_clips, "whole timeline ({} clips)".format(len(all_clips))
 
 
-def _pick_codec(project, choice):
+def mov_size(settings, pid):
+    """(Breite, Hoehe) des MOVs aus der Einstellung des Presets."""
+    key = preset(settings, pid).get("resolution", "UHD")
+    for k, w, h, _label in RESOLUTIONS:
+        if k == key:
+            return w, h
+    return RESOLUTIONS[0][1], RESOLUTIONS[0][2]
+
+
+def _pick_codec(project, choice, uhd=False):
     codecs = project.GetRenderCodecs("mov") or {}
-    for match in CODECS.get(choice, (choice,)):
+    for match in (CODECS_UHD if uhd else CODECS).get(choice, (choice,)):
         for desc, name in codecs.items():
             if match.lower() in (desc + " " + name).lower():
                 return name
-    raise RuntimeError("Codec {} nicht gefunden".format(choice))
+    raise RuntimeError("codec {} not found".format(choice))
 
 
-def run_review(session, tasks, settings, report):
+# --------------------------------------------------------------------------------------
+# Review MOV: Framenummer als Start-Timecode
+# --------------------------------------------------------------------------------------
+# Resolve schreibt die Timeline-Zeit (01:00:..) als Timecode ins MOV. OpenReview zaehlt ab 0,
+# wenn der Timecode eine Uhrzeit ist, und ab der Framenummer, wenn er eine ist (1001 bei 25 fps
+# = 00:00:40:01). Darum wird nach dem Rendern der erste Timecode-Wert im MOV ueberschrieben:
+# vier Bytes in der Datei, kein neues Encodieren.
+
+def _boxes(buf, start, end):
+    """QuickTime-Atome zwischen start und end: (Typ, Anfang der Nutzdaten, Ende)."""
+    pos = start
+    while pos + 8 <= end:
+        size, kind = struct.unpack_from(">I4s", buf, pos)
+        head = 8
+        if size == 1:
+            size = struct.unpack_from(">Q", buf, pos + 8)[0]
+            head = 16
+        elif size == 0:
+            size = end - pos
+        if size < head or pos + size > end:
+            return
+        yield kind, pos + head, pos + size
+        pos += size
+
+
+def _child(buf, start, end, kind):
+    for k, a, b in _boxes(buf, start, end):
+        if k == kind:
+            return a, b
+    return None
+
+
+def _moov(fh):
+    """Das moov-Atom der Datei als Bytes (liegt bei Resolve meist am Ende)."""
+    fh.seek(0, 2)
+    end = fh.tell()
+    pos = 0
+    while pos + 8 <= end:
+        fh.seek(pos)
+        size, kind = struct.unpack(">I4s", fh.read(8))
+        head = 8
+        if size == 1:
+            size = struct.unpack(">Q", fh.read(8))[0]
+            head = 16
+        elif size == 0:
+            size = end - pos
+        if size < head:
+            break
+        if kind == b"moov":
+            fh.seek(pos)
+            return fh.read(size)
+        pos += size
+    return None
+
+
+def timecode_samples(path):
+    """Die Timecode-Spuren eines MOV: [{"offset", "fps", "flags"}], offset = Dateiposition des
+    ersten Timecode-Werts (Framezaehler, 4 Bytes big-endian)."""
+    with open(path, "rb") as fh:
+        moov = _moov(fh)
+    if moov is None:
+        return []
+    out = []
+    for kind, a, b in _boxes(moov, 8, len(moov)):
+        if kind != b"trak":
+            continue
+        mdia = _child(moov, a, b, b"mdia")
+        hdlr = mdia and _child(moov, mdia[0], mdia[1], b"hdlr")
+        if not hdlr or moov[hdlr[0] + 8:hdlr[0] + 12] != b"tmcd":
+            continue
+        minf = _child(moov, mdia[0], mdia[1], b"minf")
+        stbl = minf and _child(moov, minf[0], minf[1], b"stbl")
+        stsd = stbl and _child(moov, stbl[0], stbl[1], b"stsd")
+        if not stsd:
+            continue
+        entry = stsd[0] + 8
+        if moov[entry + 4:entry + 8] != b"tmcd":
+            continue
+        # Beschreibung: Groesse, "tmcd", 6 reserviert, Datenreferenz (2), 4 reserviert, dann
+        # Flags, Zeitbasis, Frame-Dauer (je 4) und Frames pro Sekunde (1).
+        flags = struct.unpack_from(">I", moov, entry + 20)[0]
+        fps = moov[entry + 32]
+        co = _child(moov, stbl[0], stbl[1], b"stco")
+        if co:
+            offset = struct.unpack_from(">I", moov, co[0] + 8)[0]
+        else:
+            co = _child(moov, stbl[0], stbl[1], b"co64")
+            if not co:
+                continue
+            offset = struct.unpack_from(">Q", moov, co[0] + 8)[0]
+        out.append({"offset": offset, "fps": fps, "flags": flags})
+    return out
+
+
+def read_start_frame(path):
+    """Der Start-Timecode des MOV als Framenummer, None ohne Timecode-Spur."""
+    tracks = timecode_samples(path)
+    if not tracks:
+        return None
+    with open(path, "rb") as fh:
+        fh.seek(tracks[0]["offset"])
+        return struct.unpack(">I", fh.read(4))[0]
+
+
+def set_start_frame(path, frame):
+    """Den Start-Timecode des MOV auf die Framenummer setzen. Gibt die Zahl der geaenderten
+    Timecode-Spuren zurueck; wirft, wenn es keine passende gibt."""
+    tracks = timecode_samples(path)
+    if not tracks:
+        raise RuntimeError("no timecode track in " + path)
+    for t in tracks:
+        # Drop-Frame (Bit 0) und reiner Zaehler (Bit 3) zaehlen anders, das wird nicht angefasst.
+        if t["flags"] & 0x09:
+            raise RuntimeError("drop-frame or counter timecode, left as it is: " + path)
+    with open(path, "r+b") as fh:
+        for t in tracks:
+            fh.seek(t["offset"])
+            fh.write(struct.pack(">I", int(frame)))
+    return len(tracks)
+
+
+def _video_colr(moov):
+    """Position der Farbangaben (Primaries, Transfer, Matrix je 2 Bytes) im colr-Atom der
+    Videospur, relativ zum moov-Anfang, oder None."""
+    for kind, a, b in _boxes(moov, 8, len(moov)):
+        if kind != b"trak":
+            continue
+        mdia = _child(moov, a, b, b"mdia")
+        hdlr = mdia and _child(moov, mdia[0], mdia[1], b"hdlr")
+        if not hdlr or moov[hdlr[0] + 8:hdlr[0] + 12] != b"vide":
+            continue
+        minf = _child(moov, mdia[0], mdia[1], b"minf")
+        stbl = minf and _child(moov, minf[0], minf[1], b"stbl")
+        stsd = stbl and _child(moov, stbl[0], stbl[1], b"stsd")
+        if not stsd:
+            return None
+        entry = stsd[0] + 8
+        size = struct.unpack_from(">I", moov, entry)[0]
+        # Bildbeschreibung: 8 Kopf + 78 feste Bytes, danach Unter-Atome wie colr.
+        colr = _child(moov, entry + 86, entry + size, b"colr")
+        if colr and moov[colr[0]:colr[0] + 4] in (b"nclc", b"nclx"):
+            return colr[0] + 4
+        return None
+    return None
+
+
+def colour_tags(path):
+    """(Primaries, Transfer, Matrix) aus dem MOV, z.B. (1, 1, 1) fuer Rec.709; None ohne Angabe."""
+    with open(path, "rb") as fh:
+        moov = _moov(fh)
+    at = _video_colr(moov) if moov else None
+    return struct.unpack_from(">HHH", moov, at) if at is not None else None
+
+
+def tag_rec709(path):
+    """Rec.709 (1-1-1, wie die Nuke-MOVs) eintragen, wenn Primaries oder Matrix fehlen.
+
+    Resolve schreibt aus einem ACES-Projekt mit Output Rec.709 BT.1886 nur "linear" als
+    Transfer und laesst Primaries und Matrix leer: QuickTime zeigt das MOV dann flau, OpenReview
+    ratet. Gibt die alten Werte zurueck, wenn geaendert wurde, sonst None."""
+    with open(path, "r+b") as fh:
+        moov = _moov(fh)
+        if moov is None:
+            raise RuntimeError("no moov atom in " + path)
+        moov_at = fh.tell() - len(moov)
+        at = _video_colr(moov)
+        if at is None:
+            raise RuntimeError("no colour tags in " + path)
+        old = struct.unpack_from(">HHH", moov, at)
+        if old[0] not in (0, 2) and old[2] not in (0, 2):
+            return None
+        fh.seek(moov_at + at)
+        fh.write(struct.pack(">HHH", 1, 1, 1))
+        return old
+
+
+def keyframe_gap(path):
+    """Groesster Abstand zwischen zwei Keyframes der Videospur (1 = nur Keyframes), None wenn
+    unbekannt. Ueber 48 kodiert OpenReview neu, statt nur umzupacken."""
+    with open(path, "rb") as fh:
+        moov = _moov(fh)
+    if moov is None:
+        return None
+    for kind, a, b in _boxes(moov, 8, len(moov)):
+        if kind != b"trak":
+            continue
+        mdia = _child(moov, a, b, b"mdia")
+        hdlr = mdia and _child(moov, mdia[0], mdia[1], b"hdlr")
+        if not hdlr or moov[hdlr[0] + 8:hdlr[0] + 12] != b"vide":
+            continue
+        minf = _child(moov, mdia[0], mdia[1], b"minf")
+        stbl = minf and _child(moov, minf[0], minf[1], b"stbl")
+        if not stbl:
+            return None
+        stss = _child(moov, stbl[0], stbl[1], b"stss")
+        if not stss:
+            return 1  # ohne Tabelle ist jedes Bild ein Keyframe
+        n = struct.unpack_from(">I", moov, stss[0] + 4)[0]
+        sync = [struct.unpack_from(">I", moov, stss[0] + 8 + 4 * i)[0] for i in range(n)]
+        stsz = _child(moov, stbl[0], stbl[1], b"stsz")
+        total = struct.unpack_from(">I", moov, stsz[0] + 8)[0] if stsz else (sync[-1] if sync else 0)
+        marks = sync + [total + 1]
+        return max([b2 - a2 for a2, b2 in zip(marks, marks[1:])] or [1])
+    return None
+
+
+def review_start_frame(clip):
+    """Framenummer des ersten Bildes im Schnitt, wie Nuke sie zaehlt (z.B. 1009 bei 8 Frames
+    Handle vor 1001). None, wenn die Quelle keine Bildsequenz ist: dann bleibt Resolves Timecode."""
+    media = clip.get("media")
+    if media is None or not getattr(media, "is_sequence", False) or not media.frames:
+        return None
+    return int(media.first) + int(clip.get("left") or 0)
+
+
+def _wait_render(project, jobs, poll=1.0, sleep=time.sleep, idle_limit=15.0):
+    """Warten, bis Resolve die Jobs fertig hat. Gibt den Status pro Job zurueck."""
+    idle = 0.0
+    while True:
+        states = [(project.GetRenderJobStatus(j) or {}).get("JobStatus") for j in jobs]
+        if project.IsRenderingInProgress():
+            idle = 0.0
+        elif all(st not in ("Ready", "Rendering") for st in states):
+            return states
+        else:
+            # Kurz nach StartRendering kann Resolve noch nicht rendern; haengt ein Job aber
+            # dauerhaft auf "Ready", nicht ewig warten.
+            idle += poll
+            if idle > idle_limit:
+                return states
+        sleep(poll)
+
+
+def _review_settings(width, height):
+    """Zusaetzliche Render-Einstellungen fuer ein OpenReview-taugliches H.264."""
+    return {"EncodingProfile": "High", "VideoQuality": REVIEW_BITRATE.get(height, 30000),
+            "NetworkOptimization": True}
+
+
+def run_movs(session, tasks, settings, report, sleep=time.sleep):
+    """04 Review MOV und 04b Edit MOV: Jobs anlegen, gleich rendern, danach die MOVs nachziehen.
+
+    Review: H.264 nach den Regeln, unter denen OpenReview nur umpackt, Framenummer am Schnitt als
+    Timecode, Rec.709-Etikett. Edit: DNxHD/DNxHR oder H.264 fuer den Schnitt, Timecode bleibt
+    der von Resolve (der Schnitt braucht ihn zum Conformen), Etikett ebenfalls Rec.709."""
     project = session.project
-    todo = [t for t in tasks if t.extra.get("pid") == "review" and not t.problem]
-    if not todo:
+    groups = []
+    for pid in ("review", "edit"):
+        todo = [t for t in tasks if t.extra.get("pid") == pid and not t.problem]
+        if not todo:
+            continue
+        width, height = mov_size(settings, pid)
+        choice = "H.264" if pid == "review" else preset(settings, pid).get("codec", "DNxHD")
+        codec = _pick_codec(project, choice, uhd=width > 1920)
+        groups.append((pid, todo, width, height, codec))
+    if not groups:
         return
-    codec = _pick_codec(project, preset(settings, "review").get("codec", "DNxHD"))
-    # Einmal auf die Deliver-Page und Format setzen. Pro Clip hin- und herschalten liess
-    # Resolve 21.1.2 am 04.12.2026 abstuerzen (108 Seitenwechsel in einer Sekunde).
+    # Einmal auf die Deliver-Page. Pro Clip hin- und herschalten liess Resolve 21.1.2 am
+    # 04.12.2026 abstuerzen (108 Seitenwechsel in einer Sekunde).
     try:
         session.resolve.OpenPage("deliver")
     except Exception:
         pass
     project.SetCurrentRenderMode(1)
-    project.SetCurrentRenderFormatAndCodec("mov", codec)
-    for t in todo:
-        target = win(t.target)
-        folder, name = os.path.split(target)
-        name = os.path.splitext(name)[0]
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        ok = project.SetRenderSettings({
-            "SelectAllFrames": False, "MarkIn": int(t.clip["start"]),
-            "MarkOut": int(t.clip["end"]) - 1,
-            "TargetDir": folder, "CustomName": name, "ExportVideo": True, "ExportAudio": False,
-            "FormatWidth": 1920, "FormatHeight": 1080})
-        job = project.AddRenderJob() if ok else None
-        (report.done if job else report.errors).append("Review-MOV {} -> {}".format(
-            name, folder if job else "Job nicht angelegt"))
+    jobs = []
+    for pid, todo, width, height, codec in groups:
+        project.SetCurrentRenderFormatAndCodec("mov", codec)
+        extra = _review_settings(width, height) if pid == "review" else {}
+        for t in todo:
+            target = win(t.target)
+            folder, name = os.path.split(target)
+            name = os.path.splitext(name)[0]
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+            base = {"SelectAllFrames": False, "MarkIn": int(t.clip["start"]),
+                    "MarkOut": int(t.clip["end"]) - 1,
+                    "TargetDir": folder, "CustomName": name, "ExportVideo": True, "ExportAudio": False,
+                    "FormatWidth": width, "FormatHeight": height}
+            ok = project.SetRenderSettings(dict(base, **extra))
+            if not ok and extra:
+                # Kennt diese Resolve-Version eine der H.264-Angaben nicht, lieber mit Resolves
+                # Vorgabe rendern als gar nicht.
+                ok = project.SetRenderSettings(base)
+                if ok:
+                    report.errors.append("{} {}: profile/bitrate not accepted, rendered with Resolve's "
+                                         "H.264 defaults".format(KIND_LABEL[pid], name))
+            job = project.AddRenderJob() if ok else None
+            if job:
+                frame = review_start_frame(t.clip) if pid == "review" else None
+                jobs.append((job, target, frame, pid))
+            else:
+                report.errors.append("{} {} -> job not created".format(KIND_LABEL[pid], name))
+    if not jobs:
+        return
+    # Gleich rendern, damit danach Framenummer und Etikett ins MOV kommen (Min, 21.12.2026).
+    if not project.StartRendering([j[0] for j in jobs]):
+        for _, target, _, pid in jobs:
+            report.errors.append("{} {}: in the render queue, rendering did not start, frame numbers and "
+                                 "colour tags not set".format(KIND_LABEL[pid], os.path.basename(target)))
+        return
+    states = _wait_render(project, [j[0] for j in jobs], sleep=sleep)
+    listed = {}
+    for info in project.GetRenderJobList() or []:
+        listed[info.get("JobId")] = info
+    for (job, target, frame, pid), state in zip(jobs, states):
+        info = listed.get(job) or {}
+        path = target
+        if info.get("TargetDir") and info.get("OutputFilename"):
+            path = os.path.join(info["TargetDir"], info["OutputFilename"])
+        label = os.path.basename(path)
+        kind = KIND_LABEL[pid]
+        if state != "Complete":
+            report.errors.append("{} {}: render {}".format(kind, label, (state or "unknown").lower()))
+            continue
+        notes = []
+        if pid == "review":
+            if frame is None:
+                notes.append("timecode from Resolve, source is no image sequence")
+            else:
+                try:
+                    set_start_frame(path, frame)
+                    notes.append("starts at frame {}".format(frame))
+                except Exception as exc:
+                    report.errors.append("{} {} rendered, frame number not set: {}".format(kind, label, exc))
+        try:
+            if tag_rec709(path):
+                notes.append("tagged Rec.709")
+        except Exception as exc:
+            report.errors.append("{} {} rendered, colour tags not set: {}".format(kind, label, exc))
+        if pid == "review":
+            try:
+                gap = keyframe_gap(path)
+            except Exception:
+                gap = None
+            if gap is not None and gap > OPENREVIEW_MAX_GOP:
+                report.errors.append("{} {}: keyframe every {} frames, OpenReview will encode it again. In "
+                                     "Resolve's Deliver page set H.264 Key Frames to 'Every 12'.".format(
+                                         kind, label, gap))
+        report.done.append("{} {} ({})".format(kind, path, ", ".join(notes) or "as rendered"))
+
+
+# Alter Name, falls ein anderes Modul ihn noch ruft.
+run_review = run_movs
 
 
 def run_thumbs(tasks, settings, report):
@@ -879,7 +1544,82 @@ def run_thumbs(tasks, settings, report):
         if res.get("success"):
             report.done.append("Thumbnail {}".format(target))
         else:
-            report.errors.append("Thumbnail {}: {}".format(t.clip["clip"], res.get("error") or "fehlgeschlagen"))
+            report.errors.append("Thumbnail {}: {}".format(t.clip["clip"], res.get("error") or "failed"))
+
+
+def existing_tasks(tasks):
+    """Tasks whose result already exists (Nuke scripts, denoise folders): skipped unless overwrite."""
+    return [t for t in tasks if t.extra.get("pid") in ("nuke", "denoise") and t.extra.get("exists")]
+
+
+existing_nuke_tasks = existing_tasks  # alter Name
+
+
+def existing_text(tasks):
+    """Short line for the status: what exists already."""
+    ex = existing_tasks(tasks)
+    parts = []
+    for pid, label in (("denoise", "denoise"), ("nuke", "Nuke script")):
+        shots = sorted(set(t.clip.get("shot") or "" for t in ex if t.extra.get("pid") == pid))
+        if shots:
+            parts.append("{} {}(s) exist ({}{})".format(len(shots), label, ", ".join(shots[:4]),
+                                                        " ..." if len(shots) > 4 else ""))
+    return "; ".join(parts)
+
+
+def allow_overwrite(tasks, stamp=None):
+    """Vorhandenes zum Ueberschreiben freigeben, vorher sichern:
+    .nk -> Kopie <name>.nk.bak_<Datum_Zeit>, Denoise-Ordner -> umbenannt in <ordner>.bak_<Datum_Zeit>."""
+    stamp = stamp or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    backups = []
+    for t in existing_tasks(tasks):
+        if t.extra.get("pid") == "denoise":
+            src = win(os.path.dirname(t.target))
+            bak = "{}.bak_{}".format(src, stamp)
+            if os.path.isdir(src):
+                os.rename(src, bak)
+        else:
+            src = win(t.target)
+            bak = "{}.bak_{}".format(src, stamp)
+            shutil.copy2(src, bak)
+        backups.append(bak)
+        t.problem = None
+        t.extra["overwrite"] = True
+    return backups
+
+
+def ask_yes_no(g, fu, title, text, yes="Yes", no="Cancel", geometry=(300, 200, 760, 380)):
+    """Small question window. Only call it outside an event handler (crash rule). True = yes."""
+    ui = fu.UIManager
+    disp = g["bmd"].UIDispatcher(ui)
+    win_ = disp.AddWindow({"ID": "VFXAskWin", "WindowTitle": title, "Geometry": list(geometry)},
+                          [ui.VGroup([ui.TextEdit({"ID": "Body", "Text": text, "ReadOnly": True}),
+                                      ui.HGroup({"Weight": 0}, [ui.HGap(0, 1),
+                                                                ui.Button({"ID": "Yes", "Text": yes}),
+                                                                ui.Button({"ID": "No", "Text": no})])])])
+    answer = {"yes": False}
+
+    def on_yes(ev):
+        answer["yes"] = True
+        disp.ExitLoop()
+
+    def on_no(ev):
+        disp.ExitLoop()
+
+    win_.On.Yes.Clicked = on_yes
+    win_.On.No.Clicked = on_no
+    win_.On.VFXAskWin.Close = on_no
+    win_.Show()
+    disp.RunLoop()
+    win_.Hide()
+    return answer["yes"]
+
+
+def ask_overwrite(g, fu, paths):
+    """Asked after the export window closed (never in a handler). True = overwrite."""
+    text = ("{} Nuke script(s) already exist:\n\n{}\n\nOverwrite? A backup .bak_<date> of each is saved "
+            "next to it first. Skip leaves them unchanged.").format(len(paths), "\n".join(paths))
+    return ask_yes_no(g, fu, "Nuke scripts exist", text, "Overwrite", "Skip")
 
 
 def run_nuke_scripts(session, tasks, settings, report):
@@ -896,11 +1636,11 @@ def run_nuke_scripts(session, tasks, settings, report):
             os.makedirs(folder)
         with open(win(t.target), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(nuke_script(t, settings, fps))
-        report.done.append("Nuke-Skript {}".format(t.target))
+        report.done.append("Nuke script {}{}".format(t.target, " (overwritten)" if t.extra.get("overwrite") else ""))
 
 
 def execute(session, tasks, settings, launch=True):
-    report = Report("VFX Export", ("Erledigt / gestartet", "Uebersprungen"))
+    report = Report("VFX Export", ("Done / started", "Skipped"))
     for t in tasks:
         if t.problem:
             report.skipped.append("{} {}: {}".format(t.kind, t.clip.get("clip"), t.problem))
@@ -908,16 +1648,17 @@ def execute(session, tasks, settings, launch=True):
     # Kopien und Nuke-Jobs zuerst starten: Sie laufen ausserhalb von Resolve weiter.
     workdir = tempfile.mkdtemp(prefix="vfx_export_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_"))
     bat, jobs = write_batch(tasks, settings, workdir)
-    n_copy = sum(1 for t in tasks if not t.problem and t.extra.get("pid") in ("copy", "delivery"))
+    n_copy = sum(1 for t in tasks if not t.problem and t.extra.get("pid") in ("copy", "delivery")
+                 and not t.extra.get("piece"))
     if bat:
-        report.done.append("Hintergrund: {} Kopien, {} Nuke-Jobs ({})".format(n_copy, len(jobs), bat))
+        report.done.append("Background: {} copies, {} Nuke jobs ({})".format(n_copy, len(jobs), bat))
         if launch and os.name == "nt":
             os.startfile(bat)
     run_thumbs(tasks, settings, report)
     try:
-        run_review(session, tasks, settings, report)
+        run_movs(session, tasks, settings, report)
     except Exception as exc:
-        report.errors.append("Review-MOV: {}".format(exc))
+        report.errors.append("Review/Edit MOV: {}".format(exc))
     return report
 
 
@@ -925,44 +1666,124 @@ def execute(session, tasks, settings, launch=True):
 # Fenster
 # --------------------------------------------------------------------------------------
 
-def _ui_row_preset(ui, p):
+PRESET_INFO = {
+    "copy": "Copies the plates with their grain into the shot folders. Long movies become ProRes Proxy pieces.",
+    "denoise": "Neat denoise of the plates in the background (Nuke). The plate with grain stays in its own folder, "
+               "the Nuke script gets both.",
+    "nuke": "One Nuke script per shot: a Read for every track (plus its denoise), F3 ShotSetup, Write_exr.",
+    "render": "Renders existing Nuke scripts (Write_exr) in the background. Bring them in with VFX Import.",
+    "review": "Review MOVs for OpenReview: H.264 it only repackages, frame numbers as in Nuke, Rec.709.",
+    "edit": "MOVs for the edit: DNxHD (DNxHR in 4K) or H.264, Resolve's timecode, Rec.709.",
+    "delivery": "EXR delivery of the VFX clips.",
+    "thumbs": "One JPG thumbnail per shot.",
+}
+TOKENS_HELP = ("Tokens: {projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {version} "
+               "{DD} {MM} {YYYY} {YY} {hh} {mm}")
+
+
+def _label(ui, text, width=110):
+    return ui.Label({"Text": text, "Weight": 0, "MinimumSize": [width, 24], "MaximumSize": [width, 24]})
+
+
+def _ui_page_preset(ui, p):
+    """Options of one preset. Only the page of the chosen preset is visible (Stack)."""
     pid = p["id"]
-    row = [ui.CheckBox({"ID": "on_" + pid, "Text": p["name"], "Checked": bool(p["on"]), "Weight": 0,
-                        "MinimumSize": [150, 24]}),
-           ui.Label({"Text": "Spuren", "Weight": 0}),
-           ui.LineEdit({"ID": "tracks_" + pid, "Text": p.get("tracks", ""), "Weight": 0,
-                        "MinimumSize": [110, 24], "MaximumSize": [140, 24],
-                        "PlaceholderText": "alle"}),
-           ui.LineEdit({"ID": "path_" + pid, "Text": p["path"], "Weight": 1})]
+    first = [_label(ui, "Tracks"),
+             ui.LineEdit({"ID": "tracks_" + pid, "Text": p.get("tracks", ""), "Weight": 0,
+                          "MinimumSize": [160, 24], "MaximumSize": [220, 24], "PlaceholderText": "all",
+                          "ToolTip": "Resolve track names separated by commas, empty = all"})]
     if "range" in p:
-        row += [ui.ComboBox({"ID": "range_" + pid, "Weight": 0, "MinimumSize": [100, 24]}),
-                ui.Label({"Text": "Handles", "Weight": 0}),
-                ui.SpinBox({"ID": "handles_" + pid, "Minimum": 0,
-                            "Maximum": 500, "Weight": 0, "MinimumSize": [60, 24]})]
-    if pid == "review":
-        row += [ui.ComboBox({"ID": "codec_review", "Weight": 0, "MinimumSize": [100, 24]})]
+        first += [ui.Label({"Text": "Frames", "Weight": 0}),
+                  ui.ComboBox({"ID": "range_" + pid, "Weight": 0, "MinimumSize": [170, 24]})]
+    if pid == "edit":
+        first += [ui.Label({"Text": "Codec", "Weight": 0}),
+                  ui.ComboBox({"ID": "codec_edit", "Weight": 0, "MinimumSize": [100, 24],
+                               "ToolTip": "DNxHD 220x in HD, DNxHR HQX in 4K"})]
+    if pid in ("review", "edit"):
+        first += [ui.Label({"Text": "Size", "Weight": 0}),
+                  ui.ComboBox({"ID": "res_" + pid, "Weight": 0, "MinimumSize": [150, 24]})]
     if pid == "thumbs":
-        row += [ui.Label({"Text": "Pixel", "Weight": 0}),
-                ui.SpinBox({"ID": "size_thumbs", "Minimum": 64,
-                            "Maximum": 4096, "Weight": 0, "MinimumSize": [70, 24]})]
-    rows = [ui.HGroup({"Weight": 0}, row)]
+        first += [ui.Label({"Text": "Pixel", "Weight": 0}),
+                  ui.SpinBox({"ID": "size_thumbs", "Minimum": 64,
+                              "Maximum": 4096, "Weight": 0, "MinimumSize": [70, 24]})]
+    if pid == "nuke":
+        first += [ui.Label({"Text": "{version}", "Weight": 0}),
+                  ui.LineEdit({"ID": "nkversion_nuke", "Text": p.get("nkversion", "v01"), "Weight": 0,
+                               "MinimumSize": [70, 24], "MaximumSize": [70, 24]}),
+                  ui.Label({"Text": "HiddenOUT except", "Weight": 0}),
+                  ui.LineEdit({"ID": "hidden_nuke", "Text": p.get("hidden_except", ""), "Weight": 0,
+                               "MinimumSize": [120, 24], "MaximumSize": [160, 24],
+                               "PlaceholderText": "none, e.g. REF",
+                               "ToolTip": "Every track gets a HiddenOUT, except the tracks listed here"}),
+                  ui.CheckBox({"ID": "shotsetup_nuke", "Text": "F3 ShotSetup in the background",
+                               "Checked": bool(p.get("shotsetup", True)), "Weight": 0})]
+    if pid == "render":
+        first += [ui.Label({"Text": "{version}", "Weight": 0}),
+                  ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
+                               "MinimumSize": [70, 24], "MaximumSize": [70, 24]}),
+                  ui.CheckBox({"ID": "latest_render", "Text": "Latest", "Checked": bool(p.get("latest")),
+                               "Weight": 0,
+                               "ToolTip": "Per shot the highest existing script version instead of the version on the left"})]
+    first.append(ui.HGap(0, 1))
+    rows = [ui.Label({"Text": "<i>{}</i>".format(PRESET_INFO.get(pid, "")), "Weight": 0, "WordWrap": True}),
+            ui.HGroup({"Weight": 0}, first),
+            ui.HGroup({"Weight": 0}, [
+                _label(ui, "Script" if pid == "render" else "Output"),
+                ui.LineEdit({"ID": "path_" + pid, "Text": p["path"], "Weight": 1, "ToolTip": TOKENS_HELP}),
+                _pick_button(ui, "path_" + pid)])]
     if pid == "denoise":
         rows.append(ui.HGroup({"Weight": 0}, [
-            ui.HGap(160, 0), ui.Label({"Text": "Neat-Vorlage (.nk mit einem Read und einem Write)", "Weight": 0}),
-            ui.LineEdit({"ID": "template_denoise", "Text": p.get("template", ""), "Weight": 1})]))
+            _label(ui, "Neat template"),
+            ui.LineEdit({"ID": "template_denoise", "Text": p.get("template", ""), "Weight": 1,
+                         "ToolTip": ".nk with one Read and one Write. " + TOKENS_HELP}),
+            _pick_button(ui, "template_denoise")]))
     if pid == "nuke":
         rows.append(ui.HGroup({"Weight": 0}, [
-            ui.HGap(160, 0), ui.Label({"Text": "Write", "Weight": 0}),
-            ui.LineEdit({"ID": "write_nuke", "Text": p.get("write", ""), "Weight": 1}),
-            ui.Label({"Text": "{version}", "Weight": 0}),
-            ui.LineEdit({"ID": "nkversion_nuke", "Text": p.get("nkversion", "v01"), "Weight": 0,
-                         "MaximumSize": [50, 24]}),
-            ui.Label({"Text": "HiddenOUT", "Weight": 0}),
-            ui.LineEdit({"ID": "hidden_nuke", "Text": p.get("hidden", ""), "Weight": 0,
-                         "MinimumSize": [120, 24], "MaximumSize": [160, 24]}),
-            ui.CheckBox({"ID": "shotsetup_nuke", "Text": "F3 ShotSetup im Hintergrund",
-                         "Checked": bool(p.get("shotsetup", True)), "Weight": 0})]))
-    return rows
+            _label(ui, "Write"),
+            ui.LineEdit({"ID": "write_nuke", "Text": p.get("write", ""), "Weight": 1, "ToolTip": TOKENS_HELP}),
+            _pick_button(ui, "write_nuke")]))
+    rows.append(ui.Label({"ID": "example_" + pid, "Text": "", "Weight": 0, "WordWrap": True,
+                          "StyleSheet": "color: #9a9a9a;"}))
+    rows.append(ui.VGap(0, 1))
+    return ui.VGroup({"ID": "page_" + pid}, rows)
+
+
+def _ui_page_general(ui, settings):
+    return ui.VGroup({"ID": "page_general"}, [
+        ui.Label({"Text": "<i>Settings for all exports</i>", "Weight": 0}),
+        ui.HGroup({"Weight": 0}, [
+            _label(ui, "{projectroot}"),
+            ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
+                         "PlaceholderText": "automatic: everything before \\SCENES\\"}),
+            _pick_button(ui, "projectroot"),
+            ui.Label({"Text": "Start frame", "Weight": 0}),
+            ui.SpinBox({"ID": "start_frame", "Minimum": 0,
+                        "Maximum": 100000, "Weight": 0, "MinimumSize": [80, 24]})]),
+        ui.HGroup({"Weight": 0}, [
+            _label(ui, "Nuke"),
+            ui.LineEdit({"ID": "nuke_exe", "Text": settings.get("nuke_exe", ""), "Weight": 1,
+                         "PlaceholderText": find_nuke({})}),
+            _pick_button(ui, "nuke_exe")]),
+        ui.HGroup({"Weight": 0}, [
+            _label(ui, "nuke_Min"),
+            ui.LineEdit({"ID": "nuke_dir", "Text": settings.get("nuke_dir", ""), "Weight": 1}),
+            _pick_button(ui, "nuke_dir")]),
+        ui.Label({"Text": TOKENS_HELP + ".  Tracks: Resolve track names separated by commas, empty = all.",
+                  "Weight": 0, "WordWrap": True, "StyleSheet": "color: #9a9a9a;"}),
+        ui.VGap(0, 1)])
+
+
+def example_text(tasks, pid):
+    """Where the first clip of the chosen preset goes, as a real path (instead of reading tokens)."""
+    for t in tasks or []:
+        if t.extra.get("pid") == pid and t.target:
+            line = "{}  ->  {}".format(t.clip.get("clip") or "", t.target)
+            if t.extra.get("template"):
+                line += "\nNeat template: " + t.extra["template"]
+            if t.problem:
+                line += "\n" + t.problem
+            return line
+    return "No clip for this export in the current scope (check Tracks)."
 
 
 def read_ui(items, settings):
@@ -978,9 +1799,11 @@ def read_ui(items, settings):
         p["path"] = items["path_" + pid].Text.strip()
         if "range" in p:
             p["range"] = RANGES[int(items["range_" + pid].CurrentIndex)][0]
-            p["handles"] = int(items["handles_" + pid].Value)
-        if pid == "review":
-            p["codec"] = list(CODECS)[int(items["codec_review"].CurrentIndex)]
+            p["handles"] = 0  # kein eigener Zaehler mehr: "auto" nimmt die Handles der Quelle
+        if pid == "edit":
+            p["codec"] = list(CODECS)[int(items["codec_edit"].CurrentIndex)]
+        if pid in ("review", "edit"):
+            p["resolution"] = RESOLUTIONS[int(items["res_" + pid].CurrentIndex)][0]
         if pid == "thumbs":
             p["size"] = int(items["size_thumbs"].Value)
         if pid == "denoise":
@@ -988,56 +1811,200 @@ def read_ui(items, settings):
         if pid == "nuke":
             p["write"] = items["write_nuke"].Text.strip()
             p["nkversion"] = items["nkversion_nuke"].Text.strip() or "v01"
-            p["hidden"] = items["hidden_nuke"].Text.strip()
+            p["hidden_except"] = items["hidden_nuke"].Text.strip()
             p["shotsetup"] = bool(items["shotsetup_nuke"].Checked)
+        if pid == "render":
+            p["nkversion"] = items["nkversion_render"].Text.strip() or "v01"
+            p["latest"] = bool(items["latest_render"].Checked)
     return s
+
+
+# Auswahl-Knoepfe hinter den Pfadfeldern: Feld-ID -> Art
+#   dir      Ordner, absoluter Pfad
+#   file     Datei, absoluter Pfad
+#   file_tpl Datei, Projektwurzel wird wieder zu {projectroot}
+#   dir_tpl  Ordner fuer eine Token-Vorlage: Dateiteil der Vorlage bleibt, bekannte Werte werden zu Tokens
+PICKERS = {"projectroot": "dir", "nuke_exe": "file", "nuke_dir": "dir",
+           "template_denoise": "file_tpl", "write_nuke": "dir_tpl"}
+PICKERS.update(dict(("path_" + pid, "dir_tpl") for pid in PRESET_IDS))
+
+
+def _pick_button(ui, field):
+    tip = "Choose file" if PICKERS[field].startswith("file") else "Choose folder"
+    # plain "..." like Resolve's own browse buttons (the folder emoji showed up yellow)
+    return ui.Button({"ID": "Pick_" + field, "Text": "...", "Weight": 0, "MinimumSize": [30, 24],
+                      "MaximumSize": [34, 28], "ToolTip": tip})
+
+
+def first_clip(tasks):
+    for t in tasks or []:
+        if t.clip:
+            return t.clip
+    return None
+
+
+def root_hint(tasks):
+    """Startordner fuer den Dialog: automatisch erkannte Projektwurzel des ersten Clips."""
+    for t in tasks or []:
+        root = (t.clip or {}).get("root")
+        if root and os.path.isdir(root):
+            return root
+    return ""
+
+
+def _strip_sep(path):
+    path = str(path or "")
+    while len(path) > 3 and path[-1] in "\\/":
+        path = path[:-1]
+    return path
+
+
+def pick_dir(fu, start=""):
+    """Ordnerdialog von Resolve/Fusion. Liefert den Pfad ohne abschliessenden Trenner, oder ''."""
+    try:
+        path = fu.RequestDir(start or "")
+    except Exception:
+        return ""
+    return _strip_sep(path) if path else ""
+
+
+def pick_file(fu, start=""):
+    try:
+        path = fu.RequestFile(start or "")
+    except Exception:
+        return ""
+    if isinstance(path, dict):  # manche Versionen liefern eine Tabelle
+        path = next(iter(path.values()), "")
+    return str(path) if path else ""
+
+
+def existing_parent(path):
+    path = (path or "").replace("/", os.sep)
+    while path and not os.path.isdir(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            return ""
+        path = parent
+    return path
+
+
+def _sub_value(text, value, token):
+    if not value or len(str(value)) < 2:
+        return text
+    rx = re.compile(r"(?<![A-Za-z0-9])" + re.escape(str(value)) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    return rx.sub(lambda m: token, text)
+
+
+def tokenize_dir(path, clip=None, root="", today=None):
+    """Gewaehlten Ordner zurueck in Tokens: Projektwurzel, Shot, Spur, Datum."""
+    path = path.replace("\\", "/")
+    clip = clip or {}
+    root = (root or clip.get("root") or "").replace("\\", "/").rstrip("/")
+    if root and (path.lower() == root.lower() or path.lower().startswith(root.lower() + "/")):
+        rest = path[len(root):]
+    else:
+        return path
+    today = today or datetime.datetime.now()
+    rest = rest.replace(today.strftime("%d-%m-%Y"), "{DD}-{MM}-{YYYY}")
+    rest = rest.replace(today.strftime("%Y-%m-%d"), "{YYYY}-{MM}-{DD}")
+    rest = _sub_value(rest, clip.get("shot"), "{shot}")
+    rest = _sub_value(rest, clip.get("track"), "{track}")
+    return "{projectroot}" + rest
+
+
+def template_with_dir(template, folder):
+    """Ordnerteil einer Vorlage ersetzen, Dateiteil (z.B. {filename}) behalten."""
+    tail = (template or "").replace("\\", "/").rsplit("/", 1)[-1]
+    return folder.rstrip("/") + "/" + tail if tail else folder
+
+
+def start_for_template(template, clip, root=""):
+    """Wo der Dialog fuer eine Vorlage startet: Vorlage mit den Werten des ersten Clips, naechster vorhandener Ordner."""
+    if not clip:
+        return existing_parent(root)
+    ctx = context_for(clip)
+    if root:
+        ctx["projectroot"] = root
+    filled, _missing = fill_tokens(template, ctx)
+    return existing_parent(filled)
+
+
+def pick_for_field(fu, field, text, settings_root, tasks):
+    """Dialog fuer ein Feld oeffnen und den neuen Feldinhalt liefern ('' = abgebrochen)."""
+    kind = PICKERS[field]
+    clip = first_clip(tasks)
+    root = settings_root or root_hint(tasks)
+    if kind == "dir":
+        start = existing_parent(text) or (root if field == "projectroot" else "")
+        return pick_dir(fu, start)
+    if kind == "file":
+        return pick_file(fu, existing_parent(os.path.dirname(text)) if text else "")
+    if kind == "file_tpl":
+        picked = pick_file(fu, start_for_template(os.path.dirname(text), clip, root))
+        if not picked:
+            return ""
+        folder, name = picked.replace("\\", "/").rsplit("/", 1)
+        return tokenize_dir(folder, None, root).rstrip("/") + "/" + name
+    picked = pick_dir(fu, start_for_template(text.replace("\\", "/").rsplit("/", 1)[0], clip, root))
+    if not picked:
+        return ""
+    return template_with_dir(text, tokenize_dir(picked, clip, root))
+
+
+def only_one_on(settings, keep=None):
+    """Immer nur ein Export aktiv. keep = ID, die an bleiben soll, sonst die erste eingeschaltete."""
+    on = [p["id"] for p in settings["presets"] if p.get("on")]
+    keep = keep if keep in PRESET_IDS else (on[0] if on else None)
+    for p in settings["presets"]:
+        p["on"] = p["id"] == keep
+    return keep
 
 
 def show_window(g):
     resolve = get_resolve(g)
     session = ResolveSession(resolve)
-    settings = load_settings()
+    settings, source = load_project_settings(session.project)
+    only_one_on(settings)
     fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
     bmd_mod = g["bmd"]
     ui = fu.UIManager
     disp = bmd_mod.UIDispatcher(ui)
 
-    rows = []
-    for p in settings["presets"]:
-        rows += _ui_row_preset(ui, p)
-    general = ui.HGroup({"Weight": 0}, [
-        ui.Label({"Text": "{projectroot}", "Weight": 0}),
-        ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
-                     "PlaceholderText": "automatisch: alles vor \\SCENES\\"}),
-        ui.Label({"Text": "Startframe", "Weight": 0}),
-        ui.SpinBox({"ID": "start_frame", "Minimum": 0,
-                    "Maximum": 100000, "Weight": 0, "MinimumSize": [80, 24]}),
-        ui.Label({"Text": "Nuke", "Weight": 0}),
-        ui.LineEdit({"ID": "nuke_exe", "Text": settings.get("nuke_exe", ""), "Weight": 1,
-                     "PlaceholderText": find_nuke({})}),
-        ui.Label({"Text": "nuke_Min", "Weight": 0}),
-        ui.LineEdit({"ID": "nuke_dir", "Text": settings.get("nuke_dir", ""), "Weight": 1})])
-    tokens = ui.Label({"Weight": 0, "WordWrap": True, "Text":
-                       "Tokens: {projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {version} "
-                       "{DD} {MM} {YYYY} {YY} {hh} {mm}.  Spuren: Namen der Resolve-Spuren mit Komma, leer = alle."})
+    active = only_one_on(settings) or "copy"
+    only_one_on(settings, active)
+    # Top: choose the export (one at a time). Below: only the options of that export.
+    choose = [ui.Button({"ID": "on_" + p["id"], "Text": p["name"], "Checkable": True, "Checked": p["id"] == active,
+                         "Weight": 0, "MinimumSize": [120, 28], "ToolTip": PRESET_INFO.get(p["id"], "")})
+              for p in settings["presets"]]
+    top = ui.HGroup({"Weight": 0}, choose + [
+        ui.HGap(12, 0),
+        ui.Button({"ID": "BtnGeneral", "Text": "Settings", "Checkable": True, "Weight": 0,
+                   "ToolTip": "Project root, start frame, Nuke"}),
+        ui.HGap(0, 1),
+        ui.Label({"ID": "Source", "Text": "", "Weight": 0}),
+        ui.Button({"ID": "BtnSave", "Text": "Save for Project", "Weight": 0,
+                   "ToolTip": "Save the settings for this Resolve project only"}),
+        ui.Button({"ID": "BtnSaveDefault", "Text": "Save as Default", "Weight": 0,
+                   "ToolTip": "Save the settings as default for new projects"})])
+    pages = [_ui_page_preset(ui, p) for p in settings["presets"]] + [_ui_page_general(ui, settings)]
+    stack = ui.Stack({"ID": "Options", "Weight": 0, "MinimumSize": [600, 170]}, pages)
     tree = ui.Tree({"ID": "Preview", "Weight": 1, "AlternatingRowColors": True, "RootIsDecorated": False})
     buttons = ui.HGroup({"Weight": 0}, [
         ui.Label({"ID": "Status", "Text": "", "Weight": 1}),
-        ui.Button({"ID": "BtnPreview", "Text": "Vorschau", "Weight": 0}),
-        ui.Button({"ID": "BtnSave", "Text": "Einstellungen speichern", "Weight": 0}),
-        ui.Button({"ID": "BtnExport", "Text": "Exportieren", "Weight": 0}),
-        ui.Button({"ID": "BtnClose", "Text": "Schliessen", "Weight": 0})])
-    win_ = disp.AddWindow({"ID": "VFXExportWin", "WindowTitle": "VFX Export", "Geometry": [120, 80, 1400, 820]},
-                          [ui.VGroup([general] + rows + [tokens, tree, buttons])])
+        ui.Button({"ID": "BtnPreview", "Text": "Preview", "Weight": 0}),
+        ui.Button({"ID": "BtnExport", "Text": "Export", "Weight": 0}),
+        ui.Button({"ID": "BtnOverwrite", "Text": "Export + Overwrite", "Weight": 0, "Enabled": False,
+                   "ToolTip": "Denoises and Nuke scripts that already exist are made again. The old ones are kept "
+                              "as .bak_<date> next to them. 'Export' skips them."}),
+        ui.Button({"ID": "BtnClose", "Text": "Close", "Weight": 0})])
+    win_ = disp.AddWindow({"ID": "VFXExportWin", "WindowTitle": "VFX Export", "Geometry": [100, 80, 1520, 820]},
+                          [ui.VGroup([top, stack, tree, buttons])])
     items = win_.GetItems()
     # Werte erst nach Minimum/Maximum setzen: Im Konstruktor greift sonst noch das
     # Qt-Maximum 99, und 1001 bzw. 480 werden still auf 99 gekappt.
     items["start_frame"].Maximum = 100000
     items["start_frame"].Value = int(settings.get("start_frame", 1001))
     for p in settings["presets"]:
-        if "handles" in p:
-            items["handles_" + p["id"]].Maximum = 500
-            items["handles_" + p["id"]].Value = int(p.get("handles", 0))
         if p["id"] == "thumbs":
             items["size_thumbs"].Maximum = 4096
             items["size_thumbs"].Value = int(p.get("size", 480))
@@ -1048,15 +2015,21 @@ def show_window(g):
                 cb.AddItem(label)
             cb.CurrentIndex = [k for k, _l in RANGES].index(p.get("range", "cut"))
     for c in CODECS:
-        items["codec_review"].AddItem(c)
+        items["codec_edit"].AddItem(c)
     names = list(CODECS)
-    cur = preset(settings, "review").get("codec", "DNxHD")
-    items["codec_review"].CurrentIndex = names.index(cur) if cur in names else 0
-    tree.SetHeaderLabels(["Export", "Clip", "Spur", "Shot", "Ziel"])
+    cur = preset(settings, "edit").get("codec", "DNxHD")
+    items["codec_edit"].CurrentIndex = names.index(cur) if cur in names else 0
+    keys = [r[0] for r in RESOLUTIONS]
+    for pid in ("review", "edit"):
+        for _k, _w, _h, label in RESOLUTIONS:
+            items["res_" + pid].AddItem(label)
+        cur = preset(settings, pid).get("resolution", "UHD")
+        items["res_" + pid].CurrentIndex = keys.index(cur) if cur in keys else 0
+    tree.SetHeaderLabels(["Export", "Clip", "Track", "Shot", "Target"])
     tree.ColumnCount = 5
     for i, wdt in enumerate((100, 200, 90, 140, 700)):
         tree.ColumnWidth[i] = wdt
-    state = {"tasks": [], "settings": settings}
+    state = {"tasks": [], "settings": settings, "source": source}
 
     def refresh(ev=None):
         s = read_ui(items, state["settings"])
@@ -1072,42 +2045,131 @@ def show_window(g):
                 it.Text[i] = str(val)
             tree.AddTopLevelItem(it)
         bad = sum(1 for t in tasks if t.problem)
-        items["Status"].Text = "Auswahl: {}.  {} Aufgaben{}".format(
-            scope, len(tasks), ", {} mit Problem".format(bad) if bad else "")
+        existing = existing_tasks(tasks)
+        items["BtnOverwrite"].Enabled = bool(existing)
+        for p in s["presets"]:
+            if p.get("on"):
+                items["example_" + p["id"]].Text = example_text(tasks, p["id"])
+        items["Status"].Text = "Scope: {}.  {} tasks{}".format(
+            scope, len(tasks), ", {} with problems".format(bad) if bad else "")
+        if existing:
+            items["Status"].Text = ('<span style="color:#ff9a3c"><b>Careful:</b> {}. \'Export\' skips them, '
+                                    '\'Export + Overwrite\' makes them again (old ones kept as .bak).</span>'
+                                    ).format(existing_text(tasks))
+
+    def show_source():
+        items["Source"].Text = ("Settings: this project" if state["source"] == "projekt"
+                                else "Settings: default")
 
     def save(ev=None):
         s = read_ui(items, state["settings"])
         state["settings"] = s
+        path = save_settings(s, project_settings_path(session.project))
+        state["source"] = "projekt"
+        show_source()
+        items["Status"].Text = "Saved for project: " + path
+
+    def save_default(ev=None):
+        # Confirmation inside this window (click twice): a second window from here hung Resolve on 15.12.2026
+        now = time.time()
+        if now - state.get("confirm_default", 0) > 6:
+            state["confirm_default"] = now
+            items["BtnSaveDefault"].Text = "Sure? Click again"
+            items["Status"].Text = ("Click 'Sure? Click again' within 6 seconds to overwrite the default settings "
+                                    "for all new projects.")
+            return
+        state["confirm_default"] = 0
+        items["BtnSaveDefault"].Text = "Save as Default"
+        s = read_ui(items, state["settings"])
+        state["settings"] = s
         path = save_settings(s)
-        items["Status"].Text = "Gespeichert: " + path
+        items["Status"].Text = "Saved as default: " + path
 
     def export(ev=None):
         # Nur planen und Fenster schliessen. Exportiert wird erst nach dem Ende der
         # Event-Schleife: Render-API und ein zweites Fenster aus einem Button-Handler
         # heraus haben Resolve 21.1.2 abstuerzen lassen.
         refresh()
-        save_settings(state["settings"])
+        # Beim Exportieren merkt sich das Projekt seine Einstellungen, der Standard bleibt unberuehrt
+        save_settings(state["settings"], project_settings_path(session.project))
         state["export"] = True
         disp.ExitLoop()
+
+    def export_overwrite(ev=None):
+        state["overwrite"] = True
+        export()
 
     def close(ev=None):
         disp.ExitLoop()
 
+    def make_pick(field):
+        def handler(ev=None):
+            # Dialog erst nach ExitLoop oeffnen, nie im Handler (Absturzregel)
+            state["pick"] = field
+            disp.ExitLoop()
+        return handler
+
+    for field in PICKERS:
+        getattr(win_.On, "Pick_" + field).Clicked = make_pick(field)
+    def show_page(pid):
+        ids = PRESET_IDS + ["general"]
+        items["Options"].CurrentIndex = ids.index(pid)
+        items["BtnGeneral"].Checked = pid == "general"
+
+    def make_exclusive(pid):
+        def handler(ev=None):
+            # Nur Haken umsetzen und Seite wechseln, das ist im Handler unkritisch
+            for other in PRESET_IDS:
+                items["on_" + other].Checked = other == pid
+            show_page(pid)
+            refresh()
+        return handler
+
+    def show_general(ev=None):
+        if items["BtnGeneral"].Checked:
+            show_page("general")
+        else:
+            on = [pid for pid in PRESET_IDS if items["on_" + pid].Checked]
+            show_page(on[0] if on else PRESET_IDS[0])
+
+    for pid in PRESET_IDS:
+        getattr(win_.On, "on_" + pid).Clicked = make_exclusive(pid)
+    win_.On.BtnGeneral.Clicked = show_general
     win_.On.BtnPreview.Clicked = refresh
     win_.On.BtnSave.Clicked = save
+    win_.On.BtnSaveDefault.Clicked = save_default
     win_.On.BtnExport.Clicked = export
+    win_.On.BtnOverwrite.Clicked = export_overwrite
     win_.On.BtnClose.Clicked = close
     win_.On.VFXExportWin.Close = close
+    show_source()
+    show_page(active)
     refresh()
     win_.Show()
-    disp.RunLoop()
+    while True:
+        state["pick"] = None
+        disp.RunLoop()
+        field = state["pick"]
+        if not field:
+            break
+        new = pick_for_field(fu, field, items[field].Text.strip(), items["projectroot"].Text.strip(),
+                             state["tasks"])
+        if new:
+            items[field].Text = new
+            refresh()
     win_.Hide()
     if not state.get("export"):
         return
     s = state["settings"]
     clips, all_clips, scope = collect_clips(session, s)
+    backups = []
+    # Overwrite was chosen with the button in the window: no second window here (hang on 15.12.2026)
+    if state.get("overwrite") and existing_tasks(state["tasks"]):
+        backups = allow_overwrite(state["tasks"])
     report = execute(session, state["tasks"], dict(s, _all_clips=all_clips))
-    report.info.append("Auswahl: {}\n".format(scope))
+    report.info.append("Scope: {}\n".format(scope))
+    if backups:
+        report.info.append("Backups of what was overwritten: {} (.bak_...)\n".format(len(backups)))
     show_popup(g, "VFX Export", report.text())
 
 
@@ -1116,4 +2178,4 @@ def run_window(g):
         show_window(g)
     except Exception as exc:
         import traceback
-        show_popup(g, "VFX Export", "Fehler: {}\n\n{}".format(exc, traceback.format_exc()))
+        show_popup(g, "VFX Export", "Error: {}\n\n{}".format(exc, traceback.format_exc()))
