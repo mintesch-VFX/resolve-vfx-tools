@@ -60,7 +60,10 @@ DEFAULT_SETTINGS = {
          "latest": False},
         {"id": "review", "name": "04 Review MOV", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-review/{clip}.mov",
-         "codec": "DNxHD"},
+         "resolution": "UHD"},
+        {"id": "edit", "name": "04b Edit MOV", "on": False, "tracks": "VFX",
+         "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_VFX-edit/{clip}.mov",
+         "codec": "DNxHD", "resolution": "UHD"},
         {"id": "delivery", "name": "05 EXR Delivery", "on": False, "tracks": "VFX",
          "path": "{projectroot}/OUT/{DD}-{MM}-{YYYY}_delivery/{clip}/{filename}",
          "range": "full", "handles": 0},
@@ -74,7 +77,16 @@ RANGES = [("auto", "Cut + source handles"), ("cut", "Cut only"), ("full", "Whole
 # "auto": alles, was die Quelle vor und nach dem Schnitt hat, hoechstens so viele Frames je Seite
 # (Schutz bei langen Kamera-Originalen). Das Feld Handles gilt dann nicht.
 AUTO_HANDLES_MAX = 48
-CODECS = {"DNxHD": ("DNxHD 220x", "DNxHR HQX", "DNxHD"), "H.264": ("H.264", "H264")}
+CODECS = {"DNxHD": ("DNxHD 220x", "220x", "DNxHD"), "H.264": ("H.264", "H264")}
+# DNxHD gibt es nur bis 1920x1080; in UHD wird daraus DNxHR HQX (10 Bit, wie 220x in HD).
+CODECS_UHD = {"DNxHD": ("DNxHR HQX", "HQX", "DNxHR HQ", "DNxHR"), "H.264": ("H.264", "H264")}
+# MOV-Aufloesung: (Schluessel, Breite, Hoehe, Anzeige). 16:9 wie bisher. Resolve skaliert aus der
+# Quelle, ein 4K-MOV kommt also aus den vollen Plates und nicht aus einer HD-Timeline.
+RESOLUTIONS = [("UHD", 3840, 2160, "4K UHD 3840x2160"), ("HD", 1920, 1080, "HD 1920x1080")]
+# Review-MOV so, dass OpenReview nur umpackt statt neu zu kodieren (wie das Nuke-Studio-Preset in
+# der OpenReview-README): H.264 High 4:2:0 8 Bit, kein Ton, Bitrate in kbit/s je Hoehe.
+REVIEW_BITRATE = {2160: 80000, 1080: 30000}
+OPENREVIEW_MAX_GOP = 48
 GENERIC_DIRS = {"footage", "in", "out", "plates", "plate", "scenes", "exr", "dpx", "raw", "ocf", "vfx",
                 "shots", "media", "renders", "render", "comp", "nk", "denoise", "bg", "fg"}
 CAMERA_RE = re.compile(r"^[A-Z]\d{3}(C\d{3}|_C\d{3})", re.IGNORECASE)
@@ -397,6 +409,7 @@ class Task(object):
 
 
 KIND_LABEL = {"copy": "EXR Copy", "denoise": "Denoise", "nuke": "Nuke Script", "review": "Review MOV",
+              "edit": "Edit MOV",
               "delivery": "EXR Delivery", "thumbs": "Thumbnail",
               "render": "Nuke Render"}
 
@@ -447,7 +460,7 @@ def plan(clips, settings, exists=os.path.exists):
         tasks += plan_nuke(clips, settings, on, exists)
     if "render" in on:
         tasks += plan_render(clips, settings, on["render"], exists)
-    for pid in ("review", "thumbs"):
+    for pid in ("review", "edit", "thumbs"):
         if pid not in on:
             continue
         p = on[pid]
@@ -1150,9 +1163,18 @@ def collect_clips(session, settings, selected_only=None):
     return all_clips, all_clips, "whole timeline ({} clips)".format(len(all_clips))
 
 
-def _pick_codec(project, choice):
+def mov_size(settings, pid):
+    """(Breite, Hoehe) des MOVs aus der Einstellung des Presets."""
+    key = preset(settings, pid).get("resolution", "UHD")
+    for k, w, h, _label in RESOLUTIONS:
+        if k == key:
+            return w, h
+    return RESOLUTIONS[0][1], RESOLUTIONS[0][2]
+
+
+def _pick_codec(project, choice, uhd=False):
     codecs = project.GetRenderCodecs("mov") or {}
-    for match in CODECS.get(choice, (choice,)):
+    for match in (CODECS_UHD if uhd else CODECS).get(choice, (choice,)):
         for desc, name in codecs.items():
             if match.lower() in (desc + " " + name).lower():
                 return name
@@ -1335,6 +1357,36 @@ def tag_rec709(path):
         return old
 
 
+def keyframe_gap(path):
+    """Groesster Abstand zwischen zwei Keyframes der Videospur (1 = nur Keyframes), None wenn
+    unbekannt. Ueber 48 kodiert OpenReview neu, statt nur umzupacken."""
+    with open(path, "rb") as fh:
+        moov = _moov(fh)
+    if moov is None:
+        return None
+    for kind, a, b in _boxes(moov, 8, len(moov)):
+        if kind != b"trak":
+            continue
+        mdia = _child(moov, a, b, b"mdia")
+        hdlr = mdia and _child(moov, mdia[0], mdia[1], b"hdlr")
+        if not hdlr or moov[hdlr[0] + 8:hdlr[0] + 12] != b"vide":
+            continue
+        minf = _child(moov, mdia[0], mdia[1], b"minf")
+        stbl = minf and _child(moov, minf[0], minf[1], b"stbl")
+        if not stbl:
+            return None
+        stss = _child(moov, stbl[0], stbl[1], b"stss")
+        if not stss:
+            return 1  # ohne Tabelle ist jedes Bild ein Keyframe
+        n = struct.unpack_from(">I", moov, stss[0] + 4)[0]
+        sync = [struct.unpack_from(">I", moov, stss[0] + 8 + 4 * i)[0] for i in range(n)]
+        stsz = _child(moov, stbl[0], stbl[1], b"stsz")
+        total = struct.unpack_from(">I", moov, stsz[0] + 8)[0] if stsz else (sync[-1] if sync else 0)
+        marks = sync + [total + 1]
+        return max([b2 - a2 for a2, b2 in zip(marks, marks[1:])] or [1])
+    return None
+
+
 def review_start_frame(clip):
     """Framenummer des ersten Bildes im Schnitt, wie Nuke sie zaehlt (z.B. 1009 bei 8 Frames
     Handle vor 1001). None, wenn die Quelle keine Bildsequenz ist: dann bleibt Resolves Timecode."""
@@ -1362,59 +1414,89 @@ def _wait_render(project, jobs, poll=1.0, sleep=time.sleep, idle_limit=15.0):
         sleep(poll)
 
 
-def run_review(session, tasks, settings, report, sleep=time.sleep):
+def _review_settings(width, height):
+    """Zusaetzliche Render-Einstellungen fuer ein OpenReview-taugliches H.264."""
+    return {"EncodingProfile": "High", "VideoQuality": REVIEW_BITRATE.get(height, 30000),
+            "NetworkOptimization": True}
+
+
+def run_movs(session, tasks, settings, report, sleep=time.sleep):
+    """04 Review MOV und 04b Edit MOV: Jobs anlegen, gleich rendern, danach die MOVs nachziehen.
+
+    Review: H.264 nach den Regeln, unter denen OpenReview nur umpackt, Framenummer am Schnitt als
+    Timecode, Rec.709-Etikett. Edit: DNxHD/DNxHR oder H.264 fuer den Schnitt, Timecode bleibt
+    der von Resolve (der Schnitt braucht ihn zum Conformen), Etikett ebenfalls Rec.709."""
     project = session.project
-    todo = [t for t in tasks if t.extra.get("pid") == "review" and not t.problem]
-    if not todo:
+    groups = []
+    for pid in ("review", "edit"):
+        todo = [t for t in tasks if t.extra.get("pid") == pid and not t.problem]
+        if not todo:
+            continue
+        width, height = mov_size(settings, pid)
+        choice = "H.264" if pid == "review" else preset(settings, pid).get("codec", "DNxHD")
+        codec = _pick_codec(project, choice, uhd=width > 1920)
+        groups.append((pid, todo, width, height, codec))
+    if not groups:
         return
-    codec = _pick_codec(project, preset(settings, "review").get("codec", "DNxHD"))
-    # Einmal auf die Deliver-Page und Format setzen. Pro Clip hin- und herschalten liess
-    # Resolve 21.1.2 am 04.12.2026 abstuerzen (108 Seitenwechsel in einer Sekunde).
+    # Einmal auf die Deliver-Page. Pro Clip hin- und herschalten liess Resolve 21.1.2 am
+    # 04.12.2026 abstuerzen (108 Seitenwechsel in einer Sekunde).
     try:
         session.resolve.OpenPage("deliver")
     except Exception:
         pass
     project.SetCurrentRenderMode(1)
-    project.SetCurrentRenderFormatAndCodec("mov", codec)
     jobs = []
-    for t in todo:
-        target = win(t.target)
-        folder, name = os.path.split(target)
-        name = os.path.splitext(name)[0]
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        ok = project.SetRenderSettings({
-            "SelectAllFrames": False, "MarkIn": int(t.clip["start"]),
-            "MarkOut": int(t.clip["end"]) - 1,
-            "TargetDir": folder, "CustomName": name, "ExportVideo": True, "ExportAudio": False,
-            "FormatWidth": 1920, "FormatHeight": 1080})
-        job = project.AddRenderJob() if ok else None
-        if job:
-            jobs.append((job, target, review_start_frame(t.clip)))
-        else:
-            report.errors.append("Review MOV {} -> job not created".format(name))
+    for pid, todo, width, height, codec in groups:
+        project.SetCurrentRenderFormatAndCodec("mov", codec)
+        extra = _review_settings(width, height) if pid == "review" else {}
+        for t in todo:
+            target = win(t.target)
+            folder, name = os.path.split(target)
+            name = os.path.splitext(name)[0]
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+            base = {"SelectAllFrames": False, "MarkIn": int(t.clip["start"]),
+                    "MarkOut": int(t.clip["end"]) - 1,
+                    "TargetDir": folder, "CustomName": name, "ExportVideo": True, "ExportAudio": False,
+                    "FormatWidth": width, "FormatHeight": height}
+            ok = project.SetRenderSettings(dict(base, **extra))
+            if not ok and extra:
+                # Kennt diese Resolve-Version eine der H.264-Angaben nicht, lieber mit Resolves
+                # Vorgabe rendern als gar nicht.
+                ok = project.SetRenderSettings(base)
+                if ok:
+                    report.errors.append("{} {}: profile/bitrate not accepted, rendered with Resolve's "
+                                         "H.264 defaults".format(KIND_LABEL[pid], name))
+            job = project.AddRenderJob() if ok else None
+            if job:
+                frame = review_start_frame(t.clip) if pid == "review" else None
+                jobs.append((job, target, frame, pid))
+            else:
+                report.errors.append("{} {} -> job not created".format(KIND_LABEL[pid], name))
     if not jobs:
         return
-    # Gleich rendern, damit danach die Framenummer ins MOV kommt (Min, 21.12.2026).
-    if not project.StartRendering([j for j, _, _ in jobs]):
-        for _, target, _ in jobs:
-            report.errors.append("Review MOV {}: in the render queue, rendering did not start, "
-                                 "frame numbers not set".format(os.path.basename(target)))
+    # Gleich rendern, damit danach Framenummer und Etikett ins MOV kommen (Min, 21.12.2026).
+    if not project.StartRendering([j[0] for j in jobs]):
+        for _, target, _, pid in jobs:
+            report.errors.append("{} {}: in the render queue, rendering did not start, frame numbers and "
+                                 "colour tags not set".format(KIND_LABEL[pid], os.path.basename(target)))
         return
-    states = _wait_render(project, [j for j, _, _ in jobs], sleep=sleep)
+    states = _wait_render(project, [j[0] for j in jobs], sleep=sleep)
     listed = {}
     for info in project.GetRenderJobList() or []:
         listed[info.get("JobId")] = info
-    for (job, target, frame), state in zip(jobs, states):
+    for (job, target, frame, pid), state in zip(jobs, states):
         info = listed.get(job) or {}
         path = target
         if info.get("TargetDir") and info.get("OutputFilename"):
             path = os.path.join(info["TargetDir"], info["OutputFilename"])
         label = os.path.basename(path)
+        kind = KIND_LABEL[pid]
         if state != "Complete":
-            report.errors.append("Review MOV {}: render {}".format(label, (state or "unknown").lower()))
-        else:
-            notes = []
+            report.errors.append("{} {}: render {}".format(kind, label, (state or "unknown").lower()))
+            continue
+        notes = []
+        if pid == "review":
             if frame is None:
                 notes.append("timecode from Resolve, source is no image sequence")
             else:
@@ -1422,13 +1504,26 @@ def run_review(session, tasks, settings, report, sleep=time.sleep):
                     set_start_frame(path, frame)
                     notes.append("starts at frame {}".format(frame))
                 except Exception as exc:
-                    report.errors.append("Review MOV {} rendered, frame number not set: {}".format(label, exc))
+                    report.errors.append("{} {} rendered, frame number not set: {}".format(kind, label, exc))
+        try:
+            if tag_rec709(path):
+                notes.append("tagged Rec.709")
+        except Exception as exc:
+            report.errors.append("{} {} rendered, colour tags not set: {}".format(kind, label, exc))
+        if pid == "review":
             try:
-                if tag_rec709(path):
-                    notes.append("tagged Rec.709")
-            except Exception as exc:
-                report.errors.append("Review MOV {} rendered, colour tags not set: {}".format(label, exc))
-            report.done.append("Review MOV {} ({})".format(path, ", ".join(notes) or "as rendered"))
+                gap = keyframe_gap(path)
+            except Exception:
+                gap = None
+            if gap is not None and gap > OPENREVIEW_MAX_GOP:
+                report.errors.append("{} {}: keyframe every {} frames, OpenReview will encode it again. In "
+                                     "Resolve's Deliver page set H.264 Key Frames to 'Every 12'.".format(
+                                         kind, label, gap))
+        report.done.append("{} {} ({})".format(kind, path, ", ".join(notes) or "as rendered"))
+
+
+# Alter Name, falls ein anderes Modul ihn noch ruft.
+run_review = run_movs
 
 
 def run_thumbs(tasks, settings, report):
@@ -1561,9 +1656,9 @@ def execute(session, tasks, settings, launch=True):
             os.startfile(bat)
     run_thumbs(tasks, settings, report)
     try:
-        run_review(session, tasks, settings, report)
+        run_movs(session, tasks, settings, report)
     except Exception as exc:
-        report.errors.append("Review MOV: {}".format(exc))
+        report.errors.append("Review/Edit MOV: {}".format(exc))
     return report
 
 
@@ -1577,7 +1672,8 @@ PRESET_INFO = {
                "the Nuke script gets both.",
     "nuke": "One Nuke script per shot: a Read for every track (plus its denoise), F3 ShotSetup, Write_exr.",
     "render": "Renders existing Nuke scripts (Write_exr) in the background. Bring them in with VFX Import.",
-    "review": "Review MOVs of the VFX clips, rendered by Resolve.",
+    "review": "Review MOVs for OpenReview: H.264 it only repackages, frame numbers as in Nuke, Rec.709.",
+    "edit": "MOVs for the edit: DNxHD (DNxHR in 4K) or H.264, Resolve's timecode, Rec.709.",
     "delivery": "EXR delivery of the VFX clips.",
     "thumbs": "One JPG thumbnail per shot.",
 }
@@ -1599,9 +1695,13 @@ def _ui_page_preset(ui, p):
     if "range" in p:
         first += [ui.Label({"Text": "Frames", "Weight": 0}),
                   ui.ComboBox({"ID": "range_" + pid, "Weight": 0, "MinimumSize": [170, 24]})]
-    if pid == "review":
+    if pid == "edit":
         first += [ui.Label({"Text": "Codec", "Weight": 0}),
-                  ui.ComboBox({"ID": "codec_review", "Weight": 0, "MinimumSize": [100, 24]})]
+                  ui.ComboBox({"ID": "codec_edit", "Weight": 0, "MinimumSize": [100, 24],
+                               "ToolTip": "DNxHD 220x in HD, DNxHR HQX in 4K"})]
+    if pid in ("review", "edit"):
+        first += [ui.Label({"Text": "Size", "Weight": 0}),
+                  ui.ComboBox({"ID": "res_" + pid, "Weight": 0, "MinimumSize": [150, 24]})]
     if pid == "thumbs":
         first += [ui.Label({"Text": "Pixel", "Weight": 0}),
                   ui.SpinBox({"ID": "size_thumbs", "Minimum": 64,
@@ -1700,8 +1800,10 @@ def read_ui(items, settings):
         if "range" in p:
             p["range"] = RANGES[int(items["range_" + pid].CurrentIndex)][0]
             p["handles"] = 0  # kein eigener Zaehler mehr: "auto" nimmt die Handles der Quelle
-        if pid == "review":
-            p["codec"] = list(CODECS)[int(items["codec_review"].CurrentIndex)]
+        if pid == "edit":
+            p["codec"] = list(CODECS)[int(items["codec_edit"].CurrentIndex)]
+        if pid in ("review", "edit"):
+            p["resolution"] = RESOLUTIONS[int(items["res_" + pid].CurrentIndex)][0]
         if pid == "thumbs":
             p["size"] = int(items["size_thumbs"].Value)
         if pid == "denoise":
@@ -1913,10 +2015,16 @@ def show_window(g):
                 cb.AddItem(label)
             cb.CurrentIndex = [k for k, _l in RANGES].index(p.get("range", "cut"))
     for c in CODECS:
-        items["codec_review"].AddItem(c)
+        items["codec_edit"].AddItem(c)
     names = list(CODECS)
-    cur = preset(settings, "review").get("codec", "DNxHD")
-    items["codec_review"].CurrentIndex = names.index(cur) if cur in names else 0
+    cur = preset(settings, "edit").get("codec", "DNxHD")
+    items["codec_edit"].CurrentIndex = names.index(cur) if cur in names else 0
+    keys = [r[0] for r in RESOLUTIONS]
+    for pid in ("review", "edit"):
+        for _k, _w, _h, label in RESOLUTIONS:
+            items["res_" + pid].AddItem(label)
+        cur = preset(settings, pid).get("resolution", "UHD")
+        items["res_" + pid].CurrentIndex = keys.index(cur) if cur in keys else 0
     tree.SetHeaderLabels(["Export", "Clip", "Track", "Shot", "Target"])
     tree.ColumnCount = 5
     for i, wdt in enumerate((100, 200, 90, 140, 700)):

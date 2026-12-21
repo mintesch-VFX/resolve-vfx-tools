@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Offline-Tests fuer das Fenster VFX Export (Planung, Tokens, Nuke-Skript, Batch).
 Nachgebaut: JPT_0016_010 wie in Mins v00 aus Nuke Studio. Aufruf: python tests/test_exportwin.py"""
+import copy
 import os
 import shutil
 import struct
@@ -220,11 +221,12 @@ def main():
         check(rv.target.endswith("_VFX-review/JPT_0016_010_v03.mov"), "Review-Ziel {clip}.mov")
 
         # Review-Jobs: Deliver-Page und Format nur einmal, ein Job pro Clip
-        calls = []
+        calls, codecs, sent = [], [], []
+        refuse_extra = []
 
         class RP(object):
             def GetRenderCodecs(self, fmt):
-                return {"H.264": "H264", "DNxHD 422 10-bit 220x": "DNxHD220x"}
+                return {"H.264": "H264", "DNxHD 422 10-bit 220x": "DNxHD220x", "DNxHR HQX 10-bit": "DNxHRHQX"}
 
             def SetCurrentRenderMode(self, m):
                 calls.append("mode")
@@ -232,10 +234,14 @@ def main():
 
             def SetCurrentRenderFormatAndCodec(self, f, c):
                 calls.append("format")
+                codecs.append(c)
                 return True
 
             def SetRenderSettings(self, s):
                 calls.append("settings")
+                if refuse_extra and "EncodingProfile" in s:
+                    return False
+                sent.append(s)
                 return True
 
             def AddRenderJob(self):
@@ -263,6 +269,41 @@ def main():
               "zwei Jobs, Page vor den Settings")
         check(calls.count("render") == 1 and len(rep.errors) == 2 and "did not start" in rep.errors[0],
               "Review-Jobs werden gleich gerendert; startet Resolve nicht, steht es im Bericht")
+        check(codecs == ["H264"] and all((x["FormatWidth"], x["FormatHeight"]) == (3840, 2160) for x in sent)
+              and all(x["EncodingProfile"] == "High" and x["VideoQuality"] == 80000 for x in sent),
+              "Review: H.264 High, 4K UHD, 80 Mbit/s wie das Nuke-Preset fuer OpenReview: " + str(sent[:1]))
+        hd = copy.deepcopy(settings)
+        xw.preset(hd, "review")["resolution"] = "HD"
+        del codecs[:], sent[:]
+        xw.run_movs(RS(), rt, hd, xw.Report("x"))
+        check([(x["FormatWidth"], x["VideoQuality"]) for x in sent] == [(1920, 30000)] * 2, "Review in HD: 30 Mbit/s")
+        del sent[:]
+        refuse_extra.append(1)
+        rep = xw.Report("x")
+        xw.run_movs(RS(), rt, settings, rep)
+        check(len(sent) == 2 and "EncodingProfile" not in sent[0]
+              and any("Resolve's H.264 defaults" in e for e in rep.errors),
+              "kennt Resolve Profil/Bitrate nicht: trotzdem rendern, Hinweis im Bericht")
+        del refuse_extra[:]
+
+        # 04b Edit MOV: eigenes Ziel, DNxHD in HD, DNxHR HQX in 4K, kein H.264-Zusatz
+        ed = copy.deepcopy(settings)
+        xw.preset(ed, "review")["on"] = False
+        xw.preset(ed, "edit")["on"] = True
+        et = [t for t in xw.plan(clips, dict(ed, _all_clips=all_clips)) if t.extra["pid"] == "edit"]
+        check(len(et) == 1 and et[0].target.endswith("_VFX-edit/JPT_0016_010_v03.mov"), "Edit-Ziel {clip}.mov")
+        del codecs[:], sent[:]
+        xw.run_movs(RS(), et, ed, xw.Report("x"))
+        check(codecs == ["DNxHRHQX"] and sent[0]["FormatWidth"] == 3840 and "EncodingProfile" not in sent[0],
+              "Edit in 4K: DNxHR HQX")
+        xw.preset(ed, "edit")["resolution"] = "HD"
+        del codecs[:], sent[:]
+        xw.run_movs(RS(), et, ed, xw.Report("x"))
+        check(codecs == ["DNxHD220x"] and sent[0]["FormatWidth"] == 1920, "Edit in HD: DNxHD 220x")
+        old_saved = xw.merge_settings({"presets": [{"id": "review", "codec": "DNxHD", "on": True}]})
+        check(xw.mov_size(old_saved, "review") == (3840, 2160) and "codec" not in xw.preset(old_saved, "review")
+              and xw.preset(old_saved, "edit")["on"] is False,
+              "alte Einstellungen: Review wird H.264 4K, Edit bleibt aus")
 
         # Zerschnittene Stuecke desselben Clips werden ein Shot (Review-MOV ueber alle Stuecke)
         m = object()
@@ -485,7 +526,7 @@ def review_frames():
 
         class P(object):
             def GetRenderCodecs(self, fmt):
-                return {"DNxHD 422 10-bit 220x": "DNxHD220x"}
+                return {"H.264": "H264", "DNxHD 422 10-bit 220x": "DNxHD220x", "DNxHR HQX 10-bit": "DNxHRHQX"}
 
             def SetCurrentRenderMode(self, m):
                 return True
@@ -530,6 +571,16 @@ def review_frames():
         check(xw.colour_tags(other) == (2, 8, 2), "fehlgeschlagener Render: Etikett unberuehrt")
         check(xw.read_start_frame(other) == 90000 and any("render failed" in e for e in rep.errors),
               "fehlgeschlagener Render bleibt unberuehrt und steht im Bericht: " + str(rep.errors))
+
+        # Edit-MOV: Timecode von Resolve bleibt (Conform), Etikett wird Rec.709
+        fake_mov(mov, 90000)
+        status.update({"a": ["Complete"]})
+        added[:] = ["a"]
+        rep = xw.Report("x")
+        xw.run_movs(S(), [xw.Task("Edit", clip_a, mov, pid="edit")], xw.merge_settings({}), rep, sleep=lambda s: None)
+        check(xw.read_start_frame(mov) == 90000 and xw.colour_tags(mov) == (1, 1, 1)
+              and any(d.startswith("Edit MOV") and "tagged Rec.709" in d for d in rep.done),
+              "Edit-MOV: Resolve-Timecode bleibt, Rec.709: " + str(rep.done))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

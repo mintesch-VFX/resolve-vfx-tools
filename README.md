@@ -133,9 +133,17 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 | 01 Denoise | renders in the background in Nuke with your **Neat template**: a .nk with exactly one Read, your Neat setup and one Write. The script fills in path, frames and target, the .nk is saved next to the result |
 | 02 Nuke Script | writes `{shot}_comp_{version}.nk` like Nuke Studio (Reads per track, a HiddenOUT for every track except those in "HiddenOUT except", AddTimeCode1, Write_exr). Then your ShotSetup (F3) incl. DasGrain Analyze runs in the background. Reads point to the copy or denoise if they run along or already exist. Existing .nk are skipped by 'Export'; 'Export + Overwrite' rewrites them after saving a backup `.bak_<date>` |
 | 03 Nuke Script Render | renders the existing scripts of the shots in the background (Write_exr), fixed version or Latest |
-| 04 Review MOV | renders right away (DNxHD 220x or H.264, 1920x1080), then writes the frame number of the cut as start timecode and Rec.709 colour tags into each MOV, see below |
+| 04 Review MOV | for OpenReview: renders right away as H.264 that OpenReview only repackages (4K UHD or HD), then writes the frame number of the cut as start timecode and Rec.709 colour tags into each MOV, see below |
+| 04b Edit MOV | for the edit: DNxHD 220x in HD, DNxHR HQX in 4K, or H.264; Resolve's timecode stays for the conform, Rec.709 colour tags. Target `OUT/{date}_VFX-edit/` |
 | 05 EXR Delivery | copies the whole sequence (or the cut) |
 | 06 JPG Thumbnails | first frame of the cut, longest edge 480 |
+
+**04 Review MOV and 04b Edit MOV** are the two MOV exports, as "for Review" and "for Edit" were in Nuke Studio.
+The review MOV is H.264 High 4:2:0 8 bit without audio, 80 Mbit/s in 4K UHD and 30 Mbit/s in HD, the values of
+the Nuke Studio preset in the OpenReview README. OpenReview then only repackages it (seconds, no generation loss)
+and builds its 1080p proxy afterwards. If a review MOV comes out with a keyframe interval above 48, OpenReview
+would encode it again; the report says so (in Resolve's Deliver page: H.264 Key Frames "Every 12"). Resolve
+scales from the source media, so a 4K MOV comes from the full plates, not from an HD timeline.
 
 **04 Review MOV** renders its jobs at once and waits for Resolve. Resolve stamps a review MOV with the timeline
 time (01:00:00:00 and on), so OpenReview counted it from 0. After the render the script overwrites the start
