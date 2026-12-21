@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import tempfile
 import time
 
@@ -1158,7 +1159,155 @@ def _pick_codec(project, choice):
     raise RuntimeError("codec {} not found".format(choice))
 
 
-def run_review(session, tasks, settings, report):
+# --------------------------------------------------------------------------------------
+# Review MOV: Framenummer als Start-Timecode
+# --------------------------------------------------------------------------------------
+# Resolve schreibt die Timeline-Zeit (01:00:..) als Timecode ins MOV. OpenReview zaehlt ab 0,
+# wenn der Timecode eine Uhrzeit ist, und ab der Framenummer, wenn er eine ist (1001 bei 25 fps
+# = 00:00:40:01). Darum wird nach dem Rendern der erste Timecode-Wert im MOV ueberschrieben:
+# vier Bytes in der Datei, kein neues Encodieren.
+
+def _boxes(buf, start, end):
+    """QuickTime-Atome zwischen start und end: (Typ, Anfang der Nutzdaten, Ende)."""
+    pos = start
+    while pos + 8 <= end:
+        size, kind = struct.unpack_from(">I4s", buf, pos)
+        head = 8
+        if size == 1:
+            size = struct.unpack_from(">Q", buf, pos + 8)[0]
+            head = 16
+        elif size == 0:
+            size = end - pos
+        if size < head or pos + size > end:
+            return
+        yield kind, pos + head, pos + size
+        pos += size
+
+
+def _child(buf, start, end, kind):
+    for k, a, b in _boxes(buf, start, end):
+        if k == kind:
+            return a, b
+    return None
+
+
+def _moov(fh):
+    """Das moov-Atom der Datei als Bytes (liegt bei Resolve meist am Ende)."""
+    fh.seek(0, 2)
+    end = fh.tell()
+    pos = 0
+    while pos + 8 <= end:
+        fh.seek(pos)
+        size, kind = struct.unpack(">I4s", fh.read(8))
+        head = 8
+        if size == 1:
+            size = struct.unpack(">Q", fh.read(8))[0]
+            head = 16
+        elif size == 0:
+            size = end - pos
+        if size < head:
+            break
+        if kind == b"moov":
+            fh.seek(pos)
+            return fh.read(size)
+        pos += size
+    return None
+
+
+def timecode_samples(path):
+    """Die Timecode-Spuren eines MOV: [{"offset", "fps", "flags"}], offset = Dateiposition des
+    ersten Timecode-Werts (Framezaehler, 4 Bytes big-endian)."""
+    with open(path, "rb") as fh:
+        moov = _moov(fh)
+    if moov is None:
+        return []
+    out = []
+    for kind, a, b in _boxes(moov, 8, len(moov)):
+        if kind != b"trak":
+            continue
+        mdia = _child(moov, a, b, b"mdia")
+        hdlr = mdia and _child(moov, mdia[0], mdia[1], b"hdlr")
+        if not hdlr or moov[hdlr[0] + 8:hdlr[0] + 12] != b"tmcd":
+            continue
+        minf = _child(moov, mdia[0], mdia[1], b"minf")
+        stbl = minf and _child(moov, minf[0], minf[1], b"stbl")
+        stsd = stbl and _child(moov, stbl[0], stbl[1], b"stsd")
+        if not stsd:
+            continue
+        entry = stsd[0] + 8
+        if moov[entry + 4:entry + 8] != b"tmcd":
+            continue
+        # Beschreibung: Groesse, "tmcd", 6 reserviert, Datenreferenz (2), 4 reserviert, dann
+        # Flags, Zeitbasis, Frame-Dauer (je 4) und Frames pro Sekunde (1).
+        flags = struct.unpack_from(">I", moov, entry + 20)[0]
+        fps = moov[entry + 32]
+        co = _child(moov, stbl[0], stbl[1], b"stco")
+        if co:
+            offset = struct.unpack_from(">I", moov, co[0] + 8)[0]
+        else:
+            co = _child(moov, stbl[0], stbl[1], b"co64")
+            if not co:
+                continue
+            offset = struct.unpack_from(">Q", moov, co[0] + 8)[0]
+        out.append({"offset": offset, "fps": fps, "flags": flags})
+    return out
+
+
+def read_start_frame(path):
+    """Der Start-Timecode des MOV als Framenummer, None ohne Timecode-Spur."""
+    tracks = timecode_samples(path)
+    if not tracks:
+        return None
+    with open(path, "rb") as fh:
+        fh.seek(tracks[0]["offset"])
+        return struct.unpack(">I", fh.read(4))[0]
+
+
+def set_start_frame(path, frame):
+    """Den Start-Timecode des MOV auf die Framenummer setzen. Gibt die Zahl der geaenderten
+    Timecode-Spuren zurueck; wirft, wenn es keine passende gibt."""
+    tracks = timecode_samples(path)
+    if not tracks:
+        raise RuntimeError("no timecode track in " + path)
+    for t in tracks:
+        # Drop-Frame (Bit 0) und reiner Zaehler (Bit 3) zaehlen anders, das wird nicht angefasst.
+        if t["flags"] & 0x09:
+            raise RuntimeError("drop-frame or counter timecode, left as it is: " + path)
+    with open(path, "r+b") as fh:
+        for t in tracks:
+            fh.seek(t["offset"])
+            fh.write(struct.pack(">I", int(frame)))
+    return len(tracks)
+
+
+def review_start_frame(clip):
+    """Framenummer des ersten Bildes im Schnitt, wie Nuke sie zaehlt (z.B. 1009 bei 8 Frames
+    Handle vor 1001). None, wenn die Quelle keine Bildsequenz ist: dann bleibt Resolves Timecode."""
+    media = clip.get("media")
+    if media is None or not getattr(media, "is_sequence", False) or not media.frames:
+        return None
+    return int(media.first) + int(clip.get("left") or 0)
+
+
+def _wait_render(project, jobs, poll=1.0, sleep=time.sleep, idle_limit=15.0):
+    """Warten, bis Resolve die Jobs fertig hat. Gibt den Status pro Job zurueck."""
+    idle = 0.0
+    while True:
+        states = [(project.GetRenderJobStatus(j) or {}).get("JobStatus") for j in jobs]
+        if project.IsRenderingInProgress():
+            idle = 0.0
+        elif all(st not in ("Ready", "Rendering") for st in states):
+            return states
+        else:
+            # Kurz nach StartRendering kann Resolve noch nicht rendern; haengt ein Job aber
+            # dauerhaft auf "Ready", nicht ewig warten.
+            idle += poll
+            if idle > idle_limit:
+                return states
+        sleep(poll)
+
+
+def run_review(session, tasks, settings, report, sleep=time.sleep):
     project = session.project
     todo = [t for t in tasks if t.extra.get("pid") == "review" and not t.problem]
     if not todo:
@@ -1172,6 +1321,7 @@ def run_review(session, tasks, settings, report):
         pass
     project.SetCurrentRenderMode(1)
     project.SetCurrentRenderFormatAndCodec("mov", codec)
+    jobs = []
     for t in todo:
         target = win(t.target)
         folder, name = os.path.split(target)
@@ -1184,8 +1334,38 @@ def run_review(session, tasks, settings, report):
             "TargetDir": folder, "CustomName": name, "ExportVideo": True, "ExportAudio": False,
             "FormatWidth": 1920, "FormatHeight": 1080})
         job = project.AddRenderJob() if ok else None
-        (report.done if job else report.errors).append("Review MOV {} -> {}".format(
-            name, folder if job else "job not created"))
+        if job:
+            jobs.append((job, target, review_start_frame(t.clip)))
+        else:
+            report.errors.append("Review MOV {} -> job not created".format(name))
+    if not jobs:
+        return
+    # Gleich rendern, damit danach die Framenummer ins MOV kommt (Min, 21.12.2026).
+    if not project.StartRendering([j for j, _, _ in jobs]):
+        for _, target, _ in jobs:
+            report.errors.append("Review MOV {}: in the render queue, rendering did not start, "
+                                 "frame numbers not set".format(os.path.basename(target)))
+        return
+    states = _wait_render(project, [j for j, _, _ in jobs], sleep=sleep)
+    listed = {}
+    for info in project.GetRenderJobList() or []:
+        listed[info.get("JobId")] = info
+    for (job, target, frame), state in zip(jobs, states):
+        info = listed.get(job) or {}
+        path = target
+        if info.get("TargetDir") and info.get("OutputFilename"):
+            path = os.path.join(info["TargetDir"], info["OutputFilename"])
+        label = os.path.basename(path)
+        if state != "Complete":
+            report.errors.append("Review MOV {}: render {}".format(label, (state or "unknown").lower()))
+        elif frame is None:
+            report.done.append("Review MOV {} (timecode from Resolve, source is no image sequence)".format(path))
+        else:
+            try:
+                set_start_frame(path, frame)
+                report.done.append("Review MOV {} (starts at frame {})".format(path, frame))
+            except Exception as exc:
+                report.errors.append("Review MOV {} rendered, frame number not set: {}".format(label, exc))
 
 
 def run_thumbs(tasks, settings, report):

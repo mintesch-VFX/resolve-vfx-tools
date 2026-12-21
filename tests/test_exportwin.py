@@ -3,6 +3,7 @@
 Nachgebaut: JPT_0016_010 wie in Mins v00 aus Nuke Studio. Aufruf: python tests/test_exportwin.py"""
 import os
 import shutil
+import struct
 import sys
 import tempfile
 
@@ -239,7 +240,11 @@ def main():
 
             def AddRenderJob(self):
                 calls.append("job")
-                return "j"
+                return "j{}".format(calls.count("job"))
+
+            def StartRendering(self, jobs):
+                calls.append("render")
+                return False
 
         class RR(object):
             def OpenPage(self, name):
@@ -256,6 +261,8 @@ def main():
               "Deliver-Page, Modus und Format nur einmal: " + str(calls))
         check(calls.count("job") == 2 and calls.index("page:deliver") < calls.index("settings"),
               "zwei Jobs, Page vor den Settings")
+        check(calls.count("render") == 1 and len(rep.errors) == 2 and "did not start" in rep.errors[0],
+              "Review-Jobs werden gleich gerendert; startet Resolve nicht, steht es im Bericht")
 
         # Zerschnittene Stuecke desselben Clips werden ein Shot (Review-MOV ueber alle Stuecke)
         m = object()
@@ -398,8 +405,114 @@ def main():
     check(xw.shot_for("JPT_0001_010_Layer 1", "", ["BG", "Layer 1"]) == "JPT_0001_010", "track name with a space")
     hid = xw.HIDDEN_OUT.format(track=xw.node_name("Layer 1"), x=0, y=0)
     check("name Layer_1_HiddenOUT" in hid, "HiddenOUT name without spaces")
+    review_frames()
     print("\n{} Fehler".format(check.failed))
     return check.failed
+
+
+def _atom(kind, payload):
+    return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+
+def fake_mov(path, frame, flags=0, fps=25):
+    """Kleinstes MOV mit Video- und Timecode-Spur wie aus Resolve: Index (moov) am Ende."""
+    ftyp = _atom(b"ftyp", b"qt  \0\0\0\0qt  ")
+    mdat = _atom(b"mdat", b"VIDEODATA" + struct.pack(">I", frame))
+    sample_at = len(ftyp) + 8 + 9
+
+    def trak(handler, stsd_entry, offset):
+        hdlr = _atom(b"hdlr", b"\0" * 4 + b"mhlr" + handler + b"\0" * 12 + b"\0")
+        stsd = _atom(b"stsd", b"\0" * 4 + struct.pack(">I", 1) + stsd_entry)
+        stco = _atom(b"stco", b"\0" * 4 + struct.pack(">II", 1, offset))
+        stbl = _atom(b"stbl", stsd + stco)
+        return _atom(b"trak", _atom(b"mdia", hdlr + _atom(b"minf", stbl)))
+
+    vide = trak(b"vide", _atom(b"avc1", b"\0" * 70), len(ftyp) + 8)
+    tmcd_entry = _atom(b"tmcd", b"\0" * 6 + struct.pack(">H", 1) + b"\0" * 4
+                       + struct.pack(">IIIBB", flags, fps * 100, 100, fps, 0))
+    moov = _atom(b"moov", _atom(b"mvhd", b"\0" * 100) + vide + trak(b"tmcd", tmcd_entry, sample_at))
+    with open(path, "wb") as fh:
+        fh.write(ftyp + mdat + moov)
+
+
+def review_frames():
+    """Review-MOV: nach dem Rendern traegt das MOV die Framenummer am Schnitt als Timecode."""
+    tmp = tempfile.mkdtemp()
+    try:
+        mov = os.path.join(tmp, "JPT_0016_010_v03.mov")
+        fake_mov(mov, 90000)  # 01:00:00:00 bei 25 fps, wie Resolve ihn schreibt
+        size = os.path.getsize(mov)
+        check(xw.read_start_frame(mov) == 90000, "Resolves Timeline-Timecode gelesen")
+        check(xw.set_start_frame(mov, 1009) == 1 and xw.read_start_frame(mov) == 1009
+              and os.path.getsize(mov) == size, "Startframe 1009 geschrieben, Datei sonst gleich gross")
+        with open(mov, "rb") as fh:
+            check(b"VIDEODATA" in fh.read(), "Videodaten unberuehrt")
+        drop = os.path.join(tmp, "drop.mov")
+        fake_mov(drop, 90000, flags=1)
+        try:
+            xw.set_start_frame(drop, 1001)
+            check(False, "Drop-Frame-Timecode darf nicht ueberschrieben werden")
+        except RuntimeError:
+            check(xw.read_start_frame(drop) == 90000, "Drop-Frame-Timecode bleibt, wie er ist")
+
+        seq = xw.Media(tmp, "JPT_0016_010_v03.", ".exr", frames=range(1001, 1101), pad=4)
+        check(xw.review_start_frame({"media": seq, "left": 8}) == 1009, "Framenummer am Schnitt: 1001 + 8 Handle")
+        movie = xw.Media(tmp, "ref", ".mov", filename="ref.mov")
+        check(xw.review_start_frame({"media": movie, "left": 8}) is None, "Filmquelle: Resolves Timecode bleibt")
+
+        fake_mov(mov, 90000)
+        other = os.path.join(tmp, "JPT_0016_020_v01.mov")
+        fake_mov(other, 90000)
+        status = {"a": ["Rendering", "Complete"], "b": ["Rendering", "Failed"]}
+        busy = [True, False]
+
+        class P(object):
+            def GetRenderCodecs(self, fmt):
+                return {"DNxHD 422 10-bit 220x": "DNxHD220x"}
+
+            def SetCurrentRenderMode(self, m):
+                return True
+
+            def SetCurrentRenderFormatAndCodec(self, f, c):
+                return True
+
+            def SetRenderSettings(self, s):
+                return True
+
+            def AddRenderJob(self):
+                return added.pop(0)
+
+            def StartRendering(self, jobs):
+                started.append(list(jobs))
+                return True
+
+            def IsRenderingInProgress(self):
+                return busy.pop(0) if busy else False
+
+            def GetRenderJobStatus(self, job):
+                st = status[job]
+                return {"JobStatus": st.pop(0) if len(st) > 1 else st[0]}
+
+            def GetRenderJobList(self):
+                return [{"JobId": "a", "TargetDir": tmp, "OutputFilename": "JPT_0016_010_v03.mov"},
+                        {"JobId": "b", "TargetDir": tmp, "OutputFilename": "JPT_0016_020_v01.mov"}]
+
+        class S(object):
+            project, resolve = P(), None
+
+        started, added = [], ["a", "b"]
+        clip_a = {"start": 100, "end": 130, "media": seq, "left": 8, "clip": "JPT_0016_010_v03"}
+        clip_b = {"start": 130, "end": 160, "media": seq, "left": 0, "clip": "JPT_0016_020_v01"}
+        rt = [xw.Task("Review", clip_a, mov, pid="review"), xw.Task("Review", clip_b, other, pid="review")]
+        rep = xw.Report("x")
+        xw.run_review(S(), rt, xw.merge_settings({}), rep, sleep=lambda s: None)
+        check(started == [["a", "b"]], "beide Review-Jobs gleich gerendert: " + str(started))
+        check(xw.read_start_frame(mov) == 1009 and any("starts at frame 1009" in d for d in rep.done),
+              "fertiges MOV beginnt bei 1009: " + str(rep.done))
+        check(xw.read_start_frame(other) == 90000 and any("render failed" in e for e in rep.errors),
+              "fehlgeschlagener Render bleibt unberuehrt und steht im Bericht: " + str(rep.errors))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
