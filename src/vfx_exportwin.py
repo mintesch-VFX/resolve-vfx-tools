@@ -1280,6 +1280,61 @@ def set_start_frame(path, frame):
     return len(tracks)
 
 
+def _video_colr(moov):
+    """Position der Farbangaben (Primaries, Transfer, Matrix je 2 Bytes) im colr-Atom der
+    Videospur, relativ zum moov-Anfang, oder None."""
+    for kind, a, b in _boxes(moov, 8, len(moov)):
+        if kind != b"trak":
+            continue
+        mdia = _child(moov, a, b, b"mdia")
+        hdlr = mdia and _child(moov, mdia[0], mdia[1], b"hdlr")
+        if not hdlr or moov[hdlr[0] + 8:hdlr[0] + 12] != b"vide":
+            continue
+        minf = _child(moov, mdia[0], mdia[1], b"minf")
+        stbl = minf and _child(moov, minf[0], minf[1], b"stbl")
+        stsd = stbl and _child(moov, stbl[0], stbl[1], b"stsd")
+        if not stsd:
+            return None
+        entry = stsd[0] + 8
+        size = struct.unpack_from(">I", moov, entry)[0]
+        # Bildbeschreibung: 8 Kopf + 78 feste Bytes, danach Unter-Atome wie colr.
+        colr = _child(moov, entry + 86, entry + size, b"colr")
+        if colr and moov[colr[0]:colr[0] + 4] in (b"nclc", b"nclx"):
+            return colr[0] + 4
+        return None
+    return None
+
+
+def colour_tags(path):
+    """(Primaries, Transfer, Matrix) aus dem MOV, z.B. (1, 1, 1) fuer Rec.709; None ohne Angabe."""
+    with open(path, "rb") as fh:
+        moov = _moov(fh)
+    at = _video_colr(moov) if moov else None
+    return struct.unpack_from(">HHH", moov, at) if at is not None else None
+
+
+def tag_rec709(path):
+    """Rec.709 (1-1-1, wie die Nuke-MOVs) eintragen, wenn Primaries oder Matrix fehlen.
+
+    Resolve schreibt aus einem ACES-Projekt mit Output Rec.709 BT.1886 nur "linear" als
+    Transfer und laesst Primaries und Matrix leer: QuickTime zeigt das MOV dann flau, OpenReview
+    ratet. Gibt die alten Werte zurueck, wenn geaendert wurde, sonst None."""
+    with open(path, "r+b") as fh:
+        moov = _moov(fh)
+        if moov is None:
+            raise RuntimeError("no moov atom in " + path)
+        moov_at = fh.tell() - len(moov)
+        at = _video_colr(moov)
+        if at is None:
+            raise RuntimeError("no colour tags in " + path)
+        old = struct.unpack_from(">HHH", moov, at)
+        if old[0] not in (0, 2) and old[2] not in (0, 2):
+            return None
+        fh.seek(moov_at + at)
+        fh.write(struct.pack(">HHH", 1, 1, 1))
+        return old
+
+
 def review_start_frame(clip):
     """Framenummer des ersten Bildes im Schnitt, wie Nuke sie zaehlt (z.B. 1009 bei 8 Frames
     Handle vor 1001). None, wenn die Quelle keine Bildsequenz ist: dann bleibt Resolves Timecode."""
@@ -1358,14 +1413,22 @@ def run_review(session, tasks, settings, report, sleep=time.sleep):
         label = os.path.basename(path)
         if state != "Complete":
             report.errors.append("Review MOV {}: render {}".format(label, (state or "unknown").lower()))
-        elif frame is None:
-            report.done.append("Review MOV {} (timecode from Resolve, source is no image sequence)".format(path))
         else:
+            notes = []
+            if frame is None:
+                notes.append("timecode from Resolve, source is no image sequence")
+            else:
+                try:
+                    set_start_frame(path, frame)
+                    notes.append("starts at frame {}".format(frame))
+                except Exception as exc:
+                    report.errors.append("Review MOV {} rendered, frame number not set: {}".format(label, exc))
             try:
-                set_start_frame(path, frame)
-                report.done.append("Review MOV {} (starts at frame {})".format(path, frame))
+                if tag_rec709(path):
+                    notes.append("tagged Rec.709")
             except Exception as exc:
-                report.errors.append("Review MOV {} rendered, frame number not set: {}".format(label, exc))
+                report.errors.append("Review MOV {} rendered, colour tags not set: {}".format(label, exc))
+            report.done.append("Review MOV {} ({})".format(path, ", ".join(notes) or "as rendered"))
 
 
 def run_thumbs(tasks, settings, report):

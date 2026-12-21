@@ -133,7 +133,7 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 | 01 Denoise | renders in the background in Nuke with your **Neat template**: a .nk with exactly one Read, your Neat setup and one Write. The script fills in path, frames and target, the .nk is saved next to the result |
 | 02 Nuke Script | writes `{shot}_comp_{version}.nk` like Nuke Studio (Reads per track, a HiddenOUT for every track except those in "HiddenOUT except", AddTimeCode1, Write_exr). Then your ShotSetup (F3) incl. DasGrain Analyze runs in the background. Reads point to the copy or denoise if they run along or already exist. Existing .nk are skipped by 'Export'; 'Export + Overwrite' rewrites them after saving a backup `.bak_<date>` |
 | 03 Nuke Script Render | renders the existing scripts of the shots in the background (Write_exr), fixed version or Latest |
-| 04 Review MOV | renders right away (DNxHD 220x or H.264, 1920x1080), then writes the frame number of the cut as start timecode into each MOV, see below |
+| 04 Review MOV | renders right away (DNxHD 220x or H.264, 1920x1080), then writes the frame number of the cut as start timecode and Rec.709 colour tags into each MOV, see below |
 | 05 EXR Delivery | copies the whole sequence (or the cut) |
 | 06 JPG Thumbnails | first frame of the cut, longest edge 480 |
 
@@ -141,7 +141,12 @@ Tokens: `{projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {versio
 time (01:00:00:00 and on), so OpenReview counted it from 0. After the render the script overwrites the start
 timecode in the MOV with the frame number of the first frame in the cut: a VFX clip `_v03.1001-1100.exr` trimmed
 by 8 frames starts at 1009, as in Nuke, and OpenReview counts from 1009 (at 25 fps the timecode reads 00:00:40:09).
-Only these four bytes of the file change, nothing is encoded again. Left as Resolve wrote it: a clip whose source
+Only these four bytes of the file change, nothing is encoded again.
+
+In the same step the colour tags are set to Rec.709 (1-1-1), as Nuke writes them. From an ACES project Resolve
+tags the MOV with only "linear" as transfer and leaves primaries and matrix empty, although the picture is
+Rec.709 BT.1886: QuickTime then showed it washed out and OpenReview had to guess. A MOV whose tags already name
+primaries and matrix (e.g. an HDR render) keeps them. Left as Resolve wrote it: a clip whose source
 is a movie rather than an image sequence, a drop-frame timecode, and a render that failed or was stopped (listed
 in the report).
 

@@ -414,7 +414,7 @@ def _atom(kind, payload):
     return struct.pack(">I4s", 8 + len(payload), kind) + payload
 
 
-def fake_mov(path, frame, flags=0, fps=25):
+def fake_mov(path, frame, flags=0, fps=25, colr=(2, 8, 2)):
     """Kleinstes MOV mit Video- und Timecode-Spur wie aus Resolve: Index (moov) am Ende."""
     ftyp = _atom(b"ftyp", b"qt  \0\0\0\0qt  ")
     mdat = _atom(b"mdat", b"VIDEODATA" + struct.pack(">I", frame))
@@ -427,7 +427,9 @@ def fake_mov(path, frame, flags=0, fps=25):
         stbl = _atom(b"stbl", stsd + stco)
         return _atom(b"trak", _atom(b"mdia", hdlr + _atom(b"minf", stbl)))
 
-    vide = trak(b"vide", _atom(b"avc1", b"\0" * 70), len(ftyp) + 8)
+    # Bildbeschreibung: 78 feste Bytes, dann colr wie aus Resolve (ACES: nur "linear").
+    colr_atom = _atom(b"colr", b"nclc" + struct.pack(">HHH", *colr)) if colr else b""
+    vide = trak(b"vide", _atom(b"avc1", b"\0" * 78 + colr_atom), len(ftyp) + 8)
     tmcd_entry = _atom(b"tmcd", b"\0" * 6 + struct.pack(">H", 1) + b"\0" * 4
                        + struct.pack(">IIIBB", flags, fps * 100, 100, fps, 0))
     moov = _atom(b"moov", _atom(b"mvhd", b"\0" * 100) + vide + trak(b"tmcd", tmcd_entry, sample_at))
@@ -454,6 +456,21 @@ def review_frames():
             check(False, "Drop-Frame-Timecode darf nicht ueberschrieben werden")
         except RuntimeError:
             check(xw.read_start_frame(drop) == 90000, "Drop-Frame-Timecode bleibt, wie er ist")
+
+        check(xw.colour_tags(mov) == (2, 8, 2), "Resolve-ACES-Etikett gelesen: nur Transfer linear")
+        check(xw.tag_rec709(mov) == (2, 8, 2) and xw.colour_tags(mov) == (1, 1, 1)
+              and os.path.getsize(mov) == size, "auf Rec.709 1-1-1 gesetzt wie die Nuke-MOVs")
+        check(xw.tag_rec709(mov) is None, "schon Rec.709: nichts geaendert")
+        hdr = os.path.join(tmp, "hdr.mov")
+        fake_mov(hdr, 0, colr=(9, 16, 9))
+        check(xw.tag_rec709(hdr) is None and xw.colour_tags(hdr) == (9, 16, 9), "vollstaendiges Etikett (HDR) bleibt")
+        bare = os.path.join(tmp, "bare.mov")
+        fake_mov(bare, 0, colr=None)
+        try:
+            xw.tag_rec709(bare)
+            check(False, "ohne colr-Atom muss es gemeldet werden")
+        except RuntimeError:
+            check(True, "ohne colr-Atom: Meldung statt stiller Aenderung")
 
         seq = xw.Media(tmp, "JPT_0016_010_v03.", ".exr", frames=range(1001, 1101), pad=4)
         check(xw.review_start_frame({"media": seq, "left": 8}) == 1009, "Framenummer am Schnitt: 1001 + 8 Handle")
@@ -507,8 +524,10 @@ def review_frames():
         rep = xw.Report("x")
         xw.run_review(S(), rt, xw.merge_settings({}), rep, sleep=lambda s: None)
         check(started == [["a", "b"]], "beide Review-Jobs gleich gerendert: " + str(started))
-        check(xw.read_start_frame(mov) == 1009 and any("starts at frame 1009" in d for d in rep.done),
-              "fertiges MOV beginnt bei 1009: " + str(rep.done))
+        check(xw.read_start_frame(mov) == 1009 and xw.colour_tags(mov) == (1, 1, 1)
+              and any("starts at frame 1009, tagged Rec.709" in d for d in rep.done),
+              "fertiges MOV beginnt bei 1009 und ist Rec.709: " + str(rep.done))
+        check(xw.colour_tags(other) == (2, 8, 2), "fehlgeschlagener Render: Etikett unberuehrt")
         check(xw.read_start_frame(other) == 90000 and any("render failed" in e for e in rep.errors),
               "fehlgeschlagener Render bleibt unberuehrt und steht im Bericht: " + str(rep.errors))
     finally:
