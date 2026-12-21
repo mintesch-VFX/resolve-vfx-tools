@@ -469,11 +469,18 @@ def show_panel(g):
         state["closed"] = True
         disp.ExitLoop()
 
+    def window_closed(ev=None):
+        # Also comes when Resolve quits. Then no more calls into the UI after the loop:
+        # on 21.12.2026 Resolve hung twice while quitting with the panel open (it waited for the
+        # script, the script waited for Resolve). Geometry is saved during work instead.
+        state["window_closed"] = True
+        close()
+
     for bid in button_ids:
         getattr(win.On, "Btn_" + bid).Clicked = make_handler(bid)
     win.On.Refresh.Clicked = update_info
     win.On.BtnClose.Clicked = close
-    win.On.VFXPanel.Close = close
+    win.On.VFXPanel.Close = window_closed
 
     timer = None
     try:
@@ -482,6 +489,7 @@ def show_panel(g):
         def tick(ev):
             if items["Live"].Checked:
                 update_info()
+            remember_soon()
         disp.On.VFXPanelTimer.Timeout = tick
     except Exception as exc:
         panel_log("No timer: {}".format(exc))
@@ -503,6 +511,25 @@ def show_panel(g):
                 items["Btn_" + bid].Enabled = on
             except Exception:
                 pass
+
+    def remember_soon():
+        """Save position and Live now and then while the panel is open (not only at the end)."""
+        now = time.time()
+        if now - state.get("saved_at", 0) < 5:
+            return
+        state["saved_at"] = now
+        try:
+            geo_now = _geometry_list(win.Geometry)
+            live = bool(items["Live"].Checked)
+        except Exception:
+            return
+        if (geo_now, live) != state.get("saved"):
+            state["saved"] = (geo_now, live)
+            data = load_panel_settings()
+            if geo_now:
+                data["geometry"] = geo_now
+            data["live"] = live
+            save_panel_settings(data)
 
     def remember():
         try:
@@ -538,6 +565,9 @@ def show_panel(g):
                 if stray < 20 and not state["closed"]:
                     continue
                 raise
+            if state.get("window_closed"):
+                panel_log("End (window closed, maybe Resolve quits: no more UI calls)")
+                return
             _timer(timer, "Stop")
             _timer(focus_timer, "Stop")
             if state["closed"] or not state["action"]:
@@ -562,8 +592,9 @@ def show_panel(g):
             cache.data.clear()
             update_info()
     finally:
-        remember()
-        win.Hide()
+        if not state.get("window_closed"):
+            remember()
+            win.Hide()
 
 
 def _timer(timer, method):
