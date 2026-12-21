@@ -92,15 +92,20 @@ One window on top of the single tools (they all stay as they are, for single sho
 2. **Fix:** every warning shows what to do when you click its row (! needs a look, i is only a note). Click a row, enter the new clip name (suggested `<shot>_<track>`), "Rename in timeline", the table rescans.
 3. **Run:** the checked steps (00 Copy plates, 01 Denoise, 02 Nuke scripts, 03 Render Nuke scripts) run as one chain in the
    background: copies first, then denoise, ShotSetup, render. The render takes the script version written in this run.
-   Existing scripts are kept (and rendered) unless "overwrite existing Nuke scripts" is checked (backup `.bak_<date>`).
+   If denoises or Nuke scripts already exist, the first "Run" only warns in the status line (which shots).
+   Then "Run + Overwrite" makes them again (old script copied to `.bak_<date>`, old denoise folder renamed to
+   `<folder>.bak_<date>`), "Run, skip existing" leaves them (existing scripts are still rendered).
    Paths, tracks and versions come from the VFX Export settings of the project.
 4. **Import results:** same as VFX Import (copies, denoise, Nuke renders into the timeline), once the background is done.
 
 ## VFX Export window
 
-One window for all Nuke Studio presets. Each row: checkbox, **Tracks** (Resolve track names separated by commas,
-empty = all) and the **target path field with tokens**, which you can change before every export.
-"Preview" lists every clip with shot, track and target path.
+One window for all Nuke Studio presets. The top row chooses the export (one at a time), below it only the options
+of that export are shown: a short description, **Tracks** (Resolve track names separated by commas, empty = all),
+frames, the **target path with tokens** (token list in its tooltip) and, in grey, where the first clip really goes.
+"Settings" (top row) shows project root, start frame and Nuke. "Preview" lists every clip with shot, track and target.
+Existing denoises and Nuke scripts are named in orange in the status line: "Export" skips them,
+"Export + Overwrite" makes them again (old script as `.bak_<date>`, old denoise folder renamed to `<folder>.bak_<date>`).
 
 **Settings:** default for new projects in `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_export_presets.json`,
 per Resolve project in `VFX Tools\projects\<Project>_<ID>.json`. The window shows at the top right which one is active.

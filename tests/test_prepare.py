@@ -106,6 +106,19 @@ def main():
         tv.touch_seq(dfolder, "A001C003.", ".exr", 986, 1143, ())
         s7, t7 = pr.plan_chain(sel, clips, settings, ["nuke"], overwrite=True)
         check("BG_denoise" in [r["clip"]["track"] for r in t7[0].extra["reads"]], "denoise read from existing folder")
+        # existing denoise: skipped with a warning, overwrite renames the old folder to .bak
+        tpl = os.path.join(root, "NK", "denoise_vorlage.nk")
+        os.makedirs(os.path.dirname(tpl), exist_ok=True)
+        open(tpl, "w").write("#")
+        s8, t8 = pr.plan_chain(sel, clips, settings, ["denoise"])
+        dt = [t for t in t8 if t.extra["pid"] == "denoise"]
+        check(len(dt) == 1 and dt[0].problem and "denoise already exists" in dt[0].problem
+              and xw.existing_tasks(t8) == dt, "existing denoise flagged: " + str([t.problem for t in dt]))
+        check("1 denoise(s) exist (JPT_0016_010)" in xw.existing_text(t8), xw.existing_text(t8))
+        s9, t9 = pr.plan_chain(sel, clips, settings, ["denoise"], overwrite=True)
+        baks = [f for f in os.listdir(os.path.dirname(dfolder)) if f.startswith("JPT_0016_010_BG_denoise.bak_")]
+        check(t9[0].problem is None and len(baks) == 1 and not os.path.isdir(dfolder),
+              "overwrite: old denoise folder kept as .bak: " + str(baks))
         # steps: denoise on by default, import follows the checked steps
         check("denoise" in pr.PREP_DEFAULT and xw.DEFAULT_SETTINGS["prepare_steps"][1] == "denoise", "denoise on by default")
         check(pr.import_ids(["copy", "denoise", "nuke", "render"]) == ["copy", "denoise", "nuke"]

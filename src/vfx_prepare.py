@@ -16,7 +16,7 @@ import os
 
 from vfx_versions_core import ResolveSession, Report, show_popup, get_resolve  # BUILD:STRIP
 from vfx_exportwin import (load_project_settings, preset, collect_clips, track_matches, split_tracks, pick_for_field,  # BUILD:STRIP
-                           plan, plan_render, execute, is_movie, existing_nuke_tasks, allow_overwrite,  # BUILD:STRIP
+                           plan, plan_render, execute, is_movie, existing_tasks, existing_text, allow_overwrite,  # BUILD:STRIP
                            save_settings, project_settings_path, AUTO_HANDLES_MAX)  # BUILD:STRIP
 from vfx_buildtrack import run_build_track  # BUILD:STRIP
 
@@ -274,14 +274,13 @@ def show_prepare(g):
                        "ToolTip": "Renames the clip in the timeline (all its pieces). The file stays unchanged."})]),
         ui.Label({"ID": "Fix", "Text": "Click a row to see what to do about its warnings.", "Weight": 0,
                   "WordWrap": True, "MinimumSize": [100, 40]}),
-        ui.HGroup({"Weight": 0}, steps_ui + [
-            ui.CheckBox({"ID": "overwrite", "Text": "overwrite existing Nuke scripts (backup .bak)",
-                         "Checked": False, "Weight": 0}),
-            ui.HGap(0, 1)]),
+        ui.HGroup({"Weight": 0}, steps_ui + [ui.HGap(0, 1)]),
         ui.HGroup({"Weight": 0}, [
             ui.Label({"ID": "Status", "Text": "", "Weight": 1}),
             ui.Button({"ID": "BtnRun", "Text": "Run", "Weight": 0,
                        "ToolTip": "Runs the checked steps for the shots in the table in the background"}),
+            ui.Button({"ID": "BtnOverwrite", "Text": "Run + Overwrite", "Weight": 0, "Enabled": False,
+                       "ToolTip": "Makes existing denoises and Nuke scripts again. The old ones are kept as .bak_<date>."}),
             ui.Button({"ID": "BtnImport", "Text": "Import results", "Weight": 0,
                        "ToolTip": "VFX Import for the checked steps: copies, denoise track and Nuke renders into the timeline"}),
             ui.Button({"ID": "BtnClose", "Text": "Close", "Weight": 0})]),
@@ -358,6 +357,7 @@ def show_prepare(g):
     win_.On.Pick_template_denoise.Clicked = act("pick:template_denoise")
     win_.On.BtnRename.Clicked = act("rename")
     win_.On.BtnRun.Clicked = act("run")
+    win_.On.BtnOverwrite.Clicked = act("run_overwrite")
     win_.On.BtnImport.Clicked = act("import")
     win_.On.BtnClose.Clicked = act("close")
     win_.On.VFXPrepareWin.Close = act("close")
@@ -370,6 +370,9 @@ def show_prepare(g):
         disp.RunLoop()
         action = state["action"] or "close"
         if action == "rescan":
+            state["warned"] = False
+            items["BtnOverwrite"].Enabled = False
+            items["BtnRun"].Text = "Run"
             rescan()
             continue
         if action == "save":
@@ -401,19 +404,31 @@ def show_prepare(g):
             items["Status"].Text = "Renamed {} -> {} ({} piece(s))".format(c.get("clip"), new, done) if done else \
                 "Rename failed for {}".format(c.get("clip"))
             continue
-        if action == "run":
+        if action in ("run", "run_overwrite"):
             steps = [pid for pid, _l in PREP_STEPS if items["step_" + pid].Checked]
             if not steps:
                 items["Status"].Text = "Check at least one step."
                 continue
-            overwrite = bool(items["overwrite"].Checked)
+            overwrite = action == "run_overwrite"
             save_project()
             rescan()
+            if not overwrite and not state.get("warned"):
+                # Ask inside this window (a second window hung Resolve on 15.12.2026)
+                _s, check_tasks = plan_chain(state["clips"], state["all"], settings, steps)
+                if existing_tasks(check_tasks):
+                    state["warned"] = True
+                    items["BtnOverwrite"].Enabled = True
+                    items["BtnRun"].Text = "Run, skip existing"
+                    items["Status"].Text = ('<span style="color:#ff9a3c"><b>Careful:</b> {}.</span> '
+                                            '"Run + Overwrite" makes them again (old ones kept as .bak), '
+                                            '"Run, skip existing" leaves them.').format(existing_text(check_tasks))
+                    continue
             win_.Hide()
             s2, tasks = plan_chain(state["clips"], state["all"], settings, steps, overwrite)
             report = execute(session, tasks, s2)
-            report.info.append("Prepare Shots: {}\nSteps: {}\n".format(
-                state["scope"], ", ".join(l for p, l in PREP_STEPS if p in steps)))
+            report.info.append("Prepare Shots: {}\nSteps: {}{}\n".format(
+                state["scope"], ", ".join(l for p, l in PREP_STEPS if p in steps),
+                "\nExisting denoises and Nuke scripts were made again (old ones as .bak)" if overwrite else ""))
             show_popup(g, "VFX Prepare Shots", report.text())
             return report
         if action == "import":

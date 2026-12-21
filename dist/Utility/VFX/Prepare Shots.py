@@ -1240,6 +1240,10 @@ def plan(clips, settings, exists=os.path.exists):
                 problem = problem or prob2
                 if c["media"] is not None and not c["media"].is_sequence:
                     problem = problem or "denoise only works on image sequences, not on " + c["media"].ext
+                folder = os.path.dirname(target)
+                if not problem and exists(folder) and any(m.is_sequence for m in scan_dir(folder)):
+                    problem = "denoise already exists, not overwritten: " + folder
+                    extra["exists"] = True
             tasks.append(Task(KIND_LABEL[pid], c, target, problem=problem, pid=pid, **extra))
     if "nuke" in on:
         tasks += plan_nuke(clips, settings, on, exists)
@@ -2008,18 +2012,41 @@ def run_thumbs(tasks, settings, report):
             report.errors.append("Thumbnail {}: {}".format(t.clip["clip"], res.get("error") or "failed"))
 
 
-def existing_nuke_tasks(tasks):
-    return [t for t in tasks if t.extra.get("pid") == "nuke" and t.extra.get("exists")]
+def existing_tasks(tasks):
+    """Tasks whose result already exists (Nuke scripts, denoise folders): skipped unless overwrite."""
+    return [t for t in tasks if t.extra.get("pid") in ("nuke", "denoise") and t.extra.get("exists")]
+
+
+existing_nuke_tasks = existing_tasks  # alter Name
+
+
+def existing_text(tasks):
+    """Short line for the status: what exists already."""
+    ex = existing_tasks(tasks)
+    parts = []
+    for pid, label in (("denoise", "denoise"), ("nuke", "Nuke script")):
+        shots = sorted(set(t.clip.get("shot") or "" for t in ex if t.extra.get("pid") == pid))
+        if shots:
+            parts.append("{} {}(s) exist ({}{})".format(len(shots), label, ", ".join(shots[:4]),
+                                                        " ..." if len(shots) > 4 else ""))
+    return "; ".join(parts)
 
 
 def allow_overwrite(tasks, stamp=None):
-    """Vorhandene .nk zum Ueberschreiben freigeben: vorher Sicherung <name>.nk.bak_<Datum_Zeit>."""
+    """Vorhandenes zum Ueberschreiben freigeben, vorher sichern:
+    .nk -> Kopie <name>.nk.bak_<Datum_Zeit>, Denoise-Ordner -> umbenannt in <ordner>.bak_<Datum_Zeit>."""
     stamp = stamp or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     backups = []
-    for t in existing_nuke_tasks(tasks):
-        src = win(t.target)
-        bak = "{}.bak_{}".format(src, stamp)
-        shutil.copy2(src, bak)
+    for t in existing_tasks(tasks):
+        if t.extra.get("pid") == "denoise":
+            src = win(os.path.dirname(t.target))
+            bak = "{}.bak_{}".format(src, stamp)
+            if os.path.isdir(src):
+                os.rename(src, bak)
+        else:
+            src = win(t.target)
+            bak = "{}.bak_{}".format(src, stamp)
+            shutil.copy2(src, bak)
         backups.append(bak)
         t.problem = None
         t.extra["overwrite"] = True
@@ -2104,56 +2131,119 @@ def execute(session, tasks, settings, launch=True):
 # Fenster
 # --------------------------------------------------------------------------------------
 
-def _ui_row_preset(ui, p):
+PRESET_INFO = {
+    "copy": "Copies the plates with their grain into the shot folders. Long movies become ProRes Proxy pieces.",
+    "denoise": "Neat denoise of the plates in the background (Nuke). The plate with grain stays in its own folder, "
+               "the Nuke script gets both.",
+    "nuke": "One Nuke script per shot: a Read for every track (plus its denoise), F3 ShotSetup, Write_exr.",
+    "render": "Renders existing Nuke scripts (Write_exr) in the background. Bring them in with VFX Import.",
+    "review": "Review MOVs of the VFX clips, rendered by Resolve.",
+    "delivery": "EXR delivery of the VFX clips.",
+    "thumbs": "One JPG thumbnail per shot.",
+}
+TOKENS_HELP = ("Tokens: {projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {version} "
+               "{DD} {MM} {YYYY} {YY} {hh} {mm}")
+
+
+def _label(ui, text, width=110):
+    return ui.Label({"Text": text, "Weight": 0, "MinimumSize": [width, 24], "MaximumSize": [width, 24]})
+
+
+def _ui_page_preset(ui, p):
+    """Options of one preset. Only the page of the chosen preset is visible (Stack)."""
     pid = p["id"]
-    row = [ui.CheckBox({"ID": "on_" + pid, "Text": p["name"], "Checked": bool(p["on"]), "Weight": 0,
-                        "MinimumSize": [150, 24]}),
-           ui.Label({"Text": "Tracks", "Weight": 0}),
-           ui.LineEdit({"ID": "tracks_" + pid, "Text": p.get("tracks", ""), "Weight": 0,
-                        "MinimumSize": [110, 24], "MaximumSize": [140, 24],
-                        "PlaceholderText": "all"}),
-           ui.LineEdit({"ID": "path_" + pid, "Text": p["path"], "Weight": 1}),
-           _pick_button(ui, "path_" + pid)]
+    first = [_label(ui, "Tracks"),
+             ui.LineEdit({"ID": "tracks_" + pid, "Text": p.get("tracks", ""), "Weight": 0,
+                          "MinimumSize": [160, 24], "MaximumSize": [220, 24], "PlaceholderText": "all",
+                          "ToolTip": "Resolve track names separated by commas, empty = all"})]
     if "range" in p:
-        row += [ui.ComboBox({"ID": "range_" + pid, "Weight": 0, "MinimumSize": [100, 24]})]
+        first += [ui.Label({"Text": "Frames", "Weight": 0}),
+                  ui.ComboBox({"ID": "range_" + pid, "Weight": 0, "MinimumSize": [170, 24]})]
     if pid == "review":
-        row += [ui.ComboBox({"ID": "codec_review", "Weight": 0, "MinimumSize": [100, 24]})]
+        first += [ui.Label({"Text": "Codec", "Weight": 0}),
+                  ui.ComboBox({"ID": "codec_review", "Weight": 0, "MinimumSize": [100, 24]})]
     if pid == "thumbs":
-        row += [ui.Label({"Text": "Pixel", "Weight": 0}),
-                ui.SpinBox({"ID": "size_thumbs", "Minimum": 64,
-                            "Maximum": 4096, "Weight": 0, "MinimumSize": [70, 24]})]
-    rows = [ui.HGroup({"Weight": 0}, row)]
+        first += [ui.Label({"Text": "Pixel", "Weight": 0}),
+                  ui.SpinBox({"ID": "size_thumbs", "Minimum": 64,
+                              "Maximum": 4096, "Weight": 0, "MinimumSize": [70, 24]})]
+    if pid == "nuke":
+        first += [ui.Label({"Text": "{version}", "Weight": 0}),
+                  ui.LineEdit({"ID": "nkversion_nuke", "Text": p.get("nkversion", "v01"), "Weight": 0,
+                               "MinimumSize": [70, 24], "MaximumSize": [70, 24]}),
+                  ui.Label({"Text": "HiddenOUT except", "Weight": 0}),
+                  ui.LineEdit({"ID": "hidden_nuke", "Text": p.get("hidden_except", ""), "Weight": 0,
+                               "MinimumSize": [120, 24], "MaximumSize": [160, 24],
+                               "PlaceholderText": "none, e.g. REF",
+                               "ToolTip": "Every track gets a HiddenOUT, except the tracks listed here"}),
+                  ui.CheckBox({"ID": "shotsetup_nuke", "Text": "F3 ShotSetup in the background",
+                               "Checked": bool(p.get("shotsetup", True)), "Weight": 0})]
+    if pid == "render":
+        first += [ui.Label({"Text": "{version}", "Weight": 0}),
+                  ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
+                               "MinimumSize": [70, 24], "MaximumSize": [70, 24]}),
+                  ui.CheckBox({"ID": "latest_render", "Text": "Latest", "Checked": bool(p.get("latest")),
+                               "Weight": 0,
+                               "ToolTip": "Per shot the highest existing script version instead of the version on the left"})]
+    first.append(ui.HGap(0, 1))
+    rows = [ui.Label({"Text": "<i>{}</i>".format(PRESET_INFO.get(pid, "")), "Weight": 0, "WordWrap": True}),
+            ui.HGroup({"Weight": 0}, first),
+            ui.HGroup({"Weight": 0}, [
+                _label(ui, "Script" if pid == "render" else "Output"),
+                ui.LineEdit({"ID": "path_" + pid, "Text": p["path"], "Weight": 1, "ToolTip": TOKENS_HELP}),
+                _pick_button(ui, "path_" + pid)])]
     if pid == "denoise":
         rows.append(ui.HGroup({"Weight": 0}, [
-            ui.HGap(160, 0), ui.Label({"Text": "Neat template (.nk with one Read and one Write)", "Weight": 0}),
-            ui.LineEdit({"ID": "template_denoise", "Text": p.get("template", ""), "Weight": 1}),
+            _label(ui, "Neat template"),
+            ui.LineEdit({"ID": "template_denoise", "Text": p.get("template", ""), "Weight": 1,
+                         "ToolTip": ".nk with one Read and one Write. " + TOKENS_HELP}),
             _pick_button(ui, "template_denoise")]))
     if pid == "nuke":
         rows.append(ui.HGroup({"Weight": 0}, [
-            ui.HGap(160, 0), ui.Label({"Text": "Write", "Weight": 0}),
-            ui.LineEdit({"ID": "write_nuke", "Text": p.get("write", ""), "Weight": 1}),
-            _pick_button(ui, "write_nuke"),
-            ui.Label({"Text": "{version}", "Weight": 0}),
-            ui.LineEdit({"ID": "nkversion_nuke", "Text": p.get("nkversion", "v01"), "Weight": 0,
-                         "MinimumSize": [70, 24], "MaximumSize": [70, 24]}),
-            ui.Label({"Text": "HiddenOUT except", "Weight": 0}),
-            ui.LineEdit({"ID": "hidden_nuke", "Text": p.get("hidden_except", ""), "Weight": 0,
-                         "MinimumSize": [120, 24], "MaximumSize": [160, 24], "PlaceholderText": "none, e.g. REF",
-                         "ToolTip": "Every track gets a HiddenOUT, except the tracks listed here"}),
-            ui.CheckBox({"ID": "shotsetup_nuke", "Text": "F3 ShotSetup in the background",
-                         "Checked": bool(p.get("shotsetup", True)), "Weight": 0})]))
-    if pid == "render":
-        rows.append(ui.HGroup({"Weight": 0}, [
-            ui.HGap(160, 0),
-            ui.Label({"Text": "renders existing scripts (Write_exr, path from 02) in the background.  {version}",
-                      "Weight": 0}),
-            ui.LineEdit({"ID": "nkversion_render", "Text": p.get("nkversion", "v01"), "Weight": 0,
-                         "MinimumSize": [70, 24], "MaximumSize": [70, 24],
-                         "ToolTip": "Then bring them in with VFX Import > 03 Nuke Script Render"}),
-            ui.CheckBox({"ID": "latest_render", "Text": "Latest", "Checked": bool(p.get("latest")), "Weight": 0,
-                         "ToolTip": "Per shot the highest existing script version instead of the version on the left"}),
-            ui.HGap(0, 1)]))
-    return rows
+            _label(ui, "Write"),
+            ui.LineEdit({"ID": "write_nuke", "Text": p.get("write", ""), "Weight": 1, "ToolTip": TOKENS_HELP}),
+            _pick_button(ui, "write_nuke")]))
+    rows.append(ui.Label({"ID": "example_" + pid, "Text": "", "Weight": 0, "WordWrap": True,
+                          "StyleSheet": "color: #9a9a9a;"}))
+    rows.append(ui.VGap(0, 1))
+    return ui.VGroup({"ID": "page_" + pid}, rows)
+
+
+def _ui_page_general(ui, settings):
+    return ui.VGroup({"ID": "page_general"}, [
+        ui.Label({"Text": "<i>Settings for all exports</i>", "Weight": 0}),
+        ui.HGroup({"Weight": 0}, [
+            _label(ui, "{projectroot}"),
+            ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
+                         "PlaceholderText": "automatic: everything before \\SCENES\\"}),
+            _pick_button(ui, "projectroot"),
+            ui.Label({"Text": "Start frame", "Weight": 0}),
+            ui.SpinBox({"ID": "start_frame", "Minimum": 0,
+                        "Maximum": 100000, "Weight": 0, "MinimumSize": [80, 24]})]),
+        ui.HGroup({"Weight": 0}, [
+            _label(ui, "Nuke"),
+            ui.LineEdit({"ID": "nuke_exe", "Text": settings.get("nuke_exe", ""), "Weight": 1,
+                         "PlaceholderText": find_nuke({})}),
+            _pick_button(ui, "nuke_exe")]),
+        ui.HGroup({"Weight": 0}, [
+            _label(ui, "nuke_Min"),
+            ui.LineEdit({"ID": "nuke_dir", "Text": settings.get("nuke_dir", ""), "Weight": 1}),
+            _pick_button(ui, "nuke_dir")]),
+        ui.Label({"Text": TOKENS_HELP + ".  Tracks: Resolve track names separated by commas, empty = all.",
+                  "Weight": 0, "WordWrap": True, "StyleSheet": "color: #9a9a9a;"}),
+        ui.VGap(0, 1)])
+
+
+def example_text(tasks, pid):
+    """Where the first clip of the chosen preset goes, as a real path (instead of reading tokens)."""
+    for t in tasks or []:
+        if t.extra.get("pid") == pid and t.target:
+            line = "{}  ->  {}".format(t.clip.get("clip") or "", t.target)
+            if t.extra.get("template"):
+                line += "\nNeat template: " + t.extra["template"]
+            if t.problem:
+                line += "\n" + t.problem
+            return line
+    return "No clip for this export in the current scope (check Tracks)."
 
 
 def read_ui(items, settings):
@@ -2338,45 +2428,35 @@ def show_window(g):
     ui = fu.UIManager
     disp = bmd_mod.UIDispatcher(ui)
 
-    rows = []
-    for p in settings["presets"]:
-        rows += _ui_row_preset(ui, p)
-    top = ui.HGroup({"Weight": 0}, [
+    active = only_one_on(settings) or "copy"
+    only_one_on(settings, active)
+    # Top: choose the export (one at a time). Below: only the options of that export.
+    choose = [ui.Button({"ID": "on_" + p["id"], "Text": p["name"], "Checkable": True, "Checked": p["id"] == active,
+                         "Weight": 0, "MinimumSize": [120, 28], "ToolTip": PRESET_INFO.get(p["id"], "")})
+              for p in settings["presets"]]
+    top = ui.HGroup({"Weight": 0}, choose + [
+        ui.HGap(12, 0),
+        ui.Button({"ID": "BtnGeneral", "Text": "Settings", "Checkable": True, "Weight": 0,
+                   "ToolTip": "Project root, start frame, Nuke"}),
         ui.HGap(0, 1),
         ui.Label({"ID": "Source", "Text": "", "Weight": 0}),
         ui.Button({"ID": "BtnSave", "Text": "Save for Project", "Weight": 0,
                    "ToolTip": "Save the settings for this Resolve project only"}),
         ui.Button({"ID": "BtnSaveDefault", "Text": "Save as Default", "Weight": 0,
                    "ToolTip": "Save the settings as default for new projects"})])
-    general = ui.HGroup({"Weight": 0}, [
-        ui.Label({"Text": "{projectroot}", "Weight": 0}),
-        ui.LineEdit({"ID": "projectroot", "Text": settings.get("projectroot", ""), "Weight": 1,
-                     "PlaceholderText": "automatic: everything before \\SCENES\\"}),
-        _pick_button(ui, "projectroot"),
-        ui.Label({"Text": "Start frame", "Weight": 0}),
-        ui.SpinBox({"ID": "start_frame", "Minimum": 0,
-                    "Maximum": 100000, "Weight": 0, "MinimumSize": [80, 24]}),
-        ui.Label({"Text": "Nuke", "Weight": 0}),
-        ui.LineEdit({"ID": "nuke_exe", "Text": settings.get("nuke_exe", ""), "Weight": 1,
-                     "PlaceholderText": find_nuke({})}),
-        _pick_button(ui, "nuke_exe"),
-        ui.Label({"Text": "nuke_Min", "Weight": 0}),
-        ui.LineEdit({"ID": "nuke_dir", "Text": settings.get("nuke_dir", ""), "Weight": 1}),
-        _pick_button(ui, "nuke_dir")])
-    tokens = ui.Label({"Weight": 0, "WordWrap": True, "Text":
-                       "Tokens: {projectroot} {shot} {track} {clip} {filename} {filebase} {ext} {version} "
-                       "{DD} {MM} {YYYY} {YY} {hh} {mm}.  Tracks: Resolve track names separated by commas, empty = all."})
+    pages = [_ui_page_preset(ui, p) for p in settings["presets"]] + [_ui_page_general(ui, settings)]
+    stack = ui.Stack({"ID": "Options", "Weight": 0, "MinimumSize": [600, 170]}, pages)
     tree = ui.Tree({"ID": "Preview", "Weight": 1, "AlternatingRowColors": True, "RootIsDecorated": False})
     buttons = ui.HGroup({"Weight": 0}, [
         ui.Label({"ID": "Status", "Text": "", "Weight": 1}),
         ui.Button({"ID": "BtnPreview", "Text": "Preview", "Weight": 0}),
         ui.Button({"ID": "BtnExport", "Text": "Export", "Weight": 0}),
         ui.Button({"ID": "BtnOverwrite", "Text": "Export + Overwrite", "Weight": 0, "Enabled": False,
-                   "ToolTip": "Nuke scripts that already exist are rewritten, a backup .bak_<date> is saved next to "
-                              "each first. 'Export' skips them."}),
+                   "ToolTip": "Denoises and Nuke scripts that already exist are made again. The old ones are kept "
+                              "as .bak_<date> next to them. 'Export' skips them."}),
         ui.Button({"ID": "BtnClose", "Text": "Close", "Weight": 0})])
-    win_ = disp.AddWindow({"ID": "VFXExportWin", "WindowTitle": "VFX Export", "Geometry": [120, 80, 1400, 820]},
-                          [ui.VGroup([top, general] + rows + [tokens, tree, buttons])])
+    win_ = disp.AddWindow({"ID": "VFXExportWin", "WindowTitle": "VFX Export", "Geometry": [100, 80, 1520, 820]},
+                          [ui.VGroup([top, stack, tree, buttons])])
     items = win_.GetItems()
     # Werte erst nach Minimum/Maximum setzen: Im Konstruktor greift sonst noch das
     # Qt-Maximum 99, und 1001 bzw. 480 werden still auf 99 gekappt.
@@ -2417,12 +2497,17 @@ def show_window(g):
                 it.Text[i] = str(val)
             tree.AddTopLevelItem(it)
         bad = sum(1 for t in tasks if t.problem)
-        existing = existing_nuke_tasks(tasks)
+        existing = existing_tasks(tasks)
         items["BtnOverwrite"].Enabled = bool(existing)
-        items["Status"].Text = "Scope: {}.  {} tasks{}{}".format(
-            scope, len(tasks), ", {} with problems".format(bad) if bad else "",
-            ".  {} Nuke script(s) exist: 'Export' skips them, 'Export + Overwrite' rewrites them (backup .bak)".format(
-                len(existing)) if existing else "")
+        for p in s["presets"]:
+            if p.get("on"):
+                items["example_" + p["id"]].Text = example_text(tasks, p["id"])
+        items["Status"].Text = "Scope: {}.  {} tasks{}".format(
+            scope, len(tasks), ", {} with problems".format(bad) if bad else "")
+        if existing:
+            items["Status"].Text = ('<span style="color:#ff9a3c"><b>Careful:</b> {}. \'Export\' skips them, '
+                                    '\'Export + Overwrite\' makes them again (old ones kept as .bak).</span>'
+                                    ).format(existing_text(tasks))
 
     def show_source():
         items["Source"].Text = ("Settings: this project" if state["source"] == "projekt"
@@ -2478,18 +2563,30 @@ def show_window(g):
 
     for field in PICKERS:
         getattr(win_.On, "Pick_" + field).Clicked = make_pick(field)
+    def show_page(pid):
+        ids = PRESET_IDS + ["general"]
+        items["Options"].CurrentIndex = ids.index(pid)
+        items["BtnGeneral"].Checked = pid == "general"
+
     def make_exclusive(pid):
         def handler(ev=None):
-            # Nur Haken umsetzen, das ist im Handler unkritisch
-            if items["on_" + pid].Checked:
-                for other in PRESET_IDS:
-                    if other != pid:
-                        items["on_" + other].Checked = False
+            # Nur Haken umsetzen und Seite wechseln, das ist im Handler unkritisch
+            for other in PRESET_IDS:
+                items["on_" + other].Checked = other == pid
+            show_page(pid)
             refresh()
         return handler
 
+    def show_general(ev=None):
+        if items["BtnGeneral"].Checked:
+            show_page("general")
+        else:
+            on = [pid for pid in PRESET_IDS if items["on_" + pid].Checked]
+            show_page(on[0] if on else PRESET_IDS[0])
+
     for pid in PRESET_IDS:
         getattr(win_.On, "on_" + pid).Clicked = make_exclusive(pid)
+    win_.On.BtnGeneral.Clicked = show_general
     win_.On.BtnPreview.Clicked = refresh
     win_.On.BtnSave.Clicked = save
     win_.On.BtnSaveDefault.Clicked = save_default
@@ -2498,6 +2595,7 @@ def show_window(g):
     win_.On.BtnClose.Clicked = close
     win_.On.VFXExportWin.Close = close
     show_source()
+    show_page(active)
     refresh()
     win_.Show()
     while True:
@@ -2518,12 +2616,12 @@ def show_window(g):
     clips, all_clips, scope = collect_clips(session, s)
     backups = []
     # Overwrite was chosen with the button in the window: no second window here (hang on 15.12.2026)
-    if state.get("overwrite") and existing_nuke_tasks(state["tasks"]):
+    if state.get("overwrite") and existing_tasks(state["tasks"]):
         backups = allow_overwrite(state["tasks"])
     report = execute(session, state["tasks"], dict(s, _all_clips=all_clips))
     report.info.append("Scope: {}\n".format(scope))
     if backups:
-        report.info.append("Backups of the old scripts: {} (.bak_...)\n".format(len(backups)))
+        report.info.append("Backups of what was overwritten: {} (.bak_...)\n".format(len(backups)))
     show_popup(g, "VFX Export", report.text())
 
 
@@ -3184,14 +3282,13 @@ def show_prepare(g):
                        "ToolTip": "Renames the clip in the timeline (all its pieces). The file stays unchanged."})]),
         ui.Label({"ID": "Fix", "Text": "Click a row to see what to do about its warnings.", "Weight": 0,
                   "WordWrap": True, "MinimumSize": [100, 40]}),
-        ui.HGroup({"Weight": 0}, steps_ui + [
-            ui.CheckBox({"ID": "overwrite", "Text": "overwrite existing Nuke scripts (backup .bak)",
-                         "Checked": False, "Weight": 0}),
-            ui.HGap(0, 1)]),
+        ui.HGroup({"Weight": 0}, steps_ui + [ui.HGap(0, 1)]),
         ui.HGroup({"Weight": 0}, [
             ui.Label({"ID": "Status", "Text": "", "Weight": 1}),
             ui.Button({"ID": "BtnRun", "Text": "Run", "Weight": 0,
                        "ToolTip": "Runs the checked steps for the shots in the table in the background"}),
+            ui.Button({"ID": "BtnOverwrite", "Text": "Run + Overwrite", "Weight": 0, "Enabled": False,
+                       "ToolTip": "Makes existing denoises and Nuke scripts again. The old ones are kept as .bak_<date>."}),
             ui.Button({"ID": "BtnImport", "Text": "Import results", "Weight": 0,
                        "ToolTip": "VFX Import for the checked steps: copies, denoise track and Nuke renders into the timeline"}),
             ui.Button({"ID": "BtnClose", "Text": "Close", "Weight": 0})]),
@@ -3268,6 +3365,7 @@ def show_prepare(g):
     win_.On.Pick_template_denoise.Clicked = act("pick:template_denoise")
     win_.On.BtnRename.Clicked = act("rename")
     win_.On.BtnRun.Clicked = act("run")
+    win_.On.BtnOverwrite.Clicked = act("run_overwrite")
     win_.On.BtnImport.Clicked = act("import")
     win_.On.BtnClose.Clicked = act("close")
     win_.On.VFXPrepareWin.Close = act("close")
@@ -3280,6 +3378,9 @@ def show_prepare(g):
         disp.RunLoop()
         action = state["action"] or "close"
         if action == "rescan":
+            state["warned"] = False
+            items["BtnOverwrite"].Enabled = False
+            items["BtnRun"].Text = "Run"
             rescan()
             continue
         if action == "save":
@@ -3311,19 +3412,31 @@ def show_prepare(g):
             items["Status"].Text = "Renamed {} -> {} ({} piece(s))".format(c.get("clip"), new, done) if done else \
                 "Rename failed for {}".format(c.get("clip"))
             continue
-        if action == "run":
+        if action in ("run", "run_overwrite"):
             steps = [pid for pid, _l in PREP_STEPS if items["step_" + pid].Checked]
             if not steps:
                 items["Status"].Text = "Check at least one step."
                 continue
-            overwrite = bool(items["overwrite"].Checked)
+            overwrite = action == "run_overwrite"
             save_project()
             rescan()
+            if not overwrite and not state.get("warned"):
+                # Ask inside this window (a second window hung Resolve on 15.12.2026)
+                _s, check_tasks = plan_chain(state["clips"], state["all"], settings, steps)
+                if existing_tasks(check_tasks):
+                    state["warned"] = True
+                    items["BtnOverwrite"].Enabled = True
+                    items["BtnRun"].Text = "Run, skip existing"
+                    items["Status"].Text = ('<span style="color:#ff9a3c"><b>Careful:</b> {}.</span> '
+                                            '"Run + Overwrite" makes them again (old ones kept as .bak), '
+                                            '"Run, skip existing" leaves them.').format(existing_text(check_tasks))
+                    continue
             win_.Hide()
             s2, tasks = plan_chain(state["clips"], state["all"], settings, steps, overwrite)
             report = execute(session, tasks, s2)
-            report.info.append("Prepare Shots: {}\nSteps: {}\n".format(
-                state["scope"], ", ".join(l for p, l in PREP_STEPS if p in steps)))
+            report.info.append("Prepare Shots: {}\nSteps: {}{}\n".format(
+                state["scope"], ", ".join(l for p, l in PREP_STEPS if p in steps),
+                "\nExisting denoises and Nuke scripts were made again (old ones as .bak)" if overwrite else ""))
             show_popup(g, "VFX Prepare Shots", report.text())
             return report
         if action == "import":
