@@ -792,13 +792,20 @@ def show_popup(g, title, text):
                 ui.HGroup({"Weight": 0}, [ui.HGap(0, 1), ui.Button({"ID": "OK", "Text": "OK"})]),
             ])])
 
+        closed = []
+
         def _close(ev):
+            # only once: a late Close event after Hide() must not end another window's loop
+            if closed:
+                return
+            closed.append(1)
             disp.ExitLoop()
 
         win.On.OK.Clicked = _close
         win.On.VFXVersionsWin.Close = _close
         win.Show()
         disp.RunLoop()
+        closed.append(1)
         win.Hide()
     except Exception:
         pass

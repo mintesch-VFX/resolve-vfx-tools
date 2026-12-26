@@ -346,10 +346,18 @@ def ask_presets(g, resolve):
     choice = {}
 
     def go(ev):
+        if choice.get("done"):
+            return
         choice["ids"] = [pid for pid, _s, _l in BUILD_PRESETS if it["bt_" + pid].Checked]
+        choice["done"] = True
         disp.ExitLoop()
 
     def cancel(ev):
+        # Hide() can send a late Close event: end the loop only once, otherwise the extra
+        # ExitLoop ends the next window's loop (report window stuck, 26.12.2026)
+        if choice.get("done"):
+            return
+        choice["done"] = True
         disp.ExitLoop()
 
     win.On.Go.Clicked = go
@@ -357,6 +365,7 @@ def ask_presets(g, resolve):
     win.On.VFXBuildTrackWin.Close = cancel
     win.Show()
     disp.RunLoop()
+    choice["done"] = True
     win.Hide()
     return choice.get("ids")
 

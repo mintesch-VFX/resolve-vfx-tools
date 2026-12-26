@@ -346,6 +346,9 @@ def show_prepare(g):
 
     def act(name):
         def handler(ev=None):
+            if state.get("ended"):
+                # late Close event after Hide(): must not end another window's loop (26.12.2026)
+                return
             state["action"] = name
             disp.ExitLoop()
         return handler
@@ -423,6 +426,7 @@ def show_prepare(g):
                                             '"Run + Overwrite" makes them again (old ones kept as .bak), '
                                             '"Run, skip existing" leaves them.').format(existing_text(check_tasks))
                     continue
+            state["ended"] = True
             win_.Hide()
             s2, tasks = plan_chain(state["clips"], state["all"], settings, steps, overwrite)
             report = execute(session, tasks, s2)
@@ -434,8 +438,10 @@ def show_prepare(g):
         if action == "import":
             steps = [pid for pid, _l in PREP_STEPS if items["step_" + pid].Checked]
             ids = import_ids(steps)
+            state["ended"] = True
             win_.Hide()
             return run_build_track(g, ids or None)
+        state["ended"] = True
         win_.Hide()
         return None
 

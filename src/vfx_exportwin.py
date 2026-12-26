@@ -1604,6 +1604,8 @@ def ask_yes_no(g, fu, title, text, yes="Yes", no="Cancel", geometry=(300, 200, 7
         disp.ExitLoop()
 
     def on_no(ev):
+        if answer.get("ended"):
+            return
         disp.ExitLoop()
 
     win_.On.Yes.Clicked = on_yes
@@ -1611,6 +1613,7 @@ def ask_yes_no(g, fu, title, text, yes="Yes", no="Cancel", geometry=(300, 200, 7
     win_.On.VFXAskWin.Close = on_no
     win_.Show()
     disp.RunLoop()
+    answer["ended"] = True
     win_.Hide()
     return answer["yes"]
 
@@ -2100,6 +2103,9 @@ def show_window(g):
         export()
 
     def close(ev=None):
+        if state.get("ended"):
+            # late Close event after Hide(): must not end another window's loop (26.12.2026)
+            return
         disp.ExitLoop()
 
     def make_pick(field):
@@ -2157,6 +2163,7 @@ def show_window(g):
         if new:
             items[field].Text = new
             refresh()
+    state["ended"] = True
     win_.Hide()
     if not state.get("export"):
         return

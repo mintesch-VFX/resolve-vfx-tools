@@ -560,6 +560,7 @@ def show_panel(g):
                 # Ignore it and keep the panel alive instead of ending in an error popup.
                 stray += 1
                 panel_log("Ignored stray event {}: {}".format(stray, exc))
+                hide_orphans(ui)
                 _timer(timer, "Stop")
                 _timer(focus_timer, "Stop")
                 if stray < 20 and not state["closed"]:
@@ -595,6 +596,27 @@ def show_panel(g):
         if not state.get("window_closed"):
             remember()
             win.Hide()
+
+
+ORPHAN_WINDOWS = ("VFXVersionsWin", "VFXBuildTrackWin", "VFXAskWin", "VFXExportWin", "VFXPrepareWin",
+                  "VFXCopyCutsWin")
+
+
+def hide_orphans(ui):
+    """Stray events come from a tool window whose loop already ended (26.12.2026: the VFX Import
+    report stayed open and OK/X did nothing). No tool window is running while the panel loop runs,
+    so hide every tool window that is still around."""
+    for wid in ORPHAN_WINDOWS:
+        try:
+            found = ui.FindWindows(wid) or {}
+        except Exception:
+            continue
+        for w in found.values():
+            try:
+                w.Hide()
+                panel_log("Hid leftover window " + wid)
+            except Exception:
+                pass
 
 
 def _timer(timer, method):
