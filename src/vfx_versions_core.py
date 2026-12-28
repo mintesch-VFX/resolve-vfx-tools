@@ -535,6 +535,16 @@ class ResolveSession(object):
         except Exception:
             return False
 
+    def ensure_take_page(self):
+        """Takes can only be switched on the Edit page (Resolve 21.1.2): on Deliver/Color
+        SelectTakeByIndex returns False ('switching take failed', 28.12.2026). One page switch."""
+        try:
+            page = self.resolve.GetCurrentPage()
+            if page and page != "edit":
+                self.resolve.OpenPage("edit")
+        except Exception:
+            pass
+
     def current_mpi(self, item):
         """Media-Pool-Clip der aktiven Version (bei Take Selector der gewaehlte Take)."""
         try:
@@ -820,6 +830,8 @@ def run(g, action, scope="auto"):
     report = Report(title, ("Outdated", "Up to date") if action == "status" else ("Changed", "Skipped"))
     try:
         session = ResolveSession(get_resolve(g))
+        if action not in ("status", "names", "wipe") and METHOD == "take":
+            session.ensure_take_page()
         items = [] if action == "wipe" else session.items_for_scope(scope)
         if action == "wipe":
             session.wipe(report)

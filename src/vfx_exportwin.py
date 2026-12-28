@@ -1441,6 +1441,10 @@ def run_movs(session, tasks, settings, report, sleep=time.sleep):
     # Einmal auf die Deliver-Page. Pro Clip hin- und herschalten liess Resolve 21.1.2 am
     # 04.12.2026 abstuerzen (108 Seitenwechsel in einer Sekunde).
     try:
+        back_page = session.resolve.GetCurrentPage()
+    except Exception:
+        back_page = None
+    try:
         session.resolve.OpenPage("deliver")
     except Exception:
         pass
@@ -1482,6 +1486,13 @@ def run_movs(session, tasks, settings, report, sleep=time.sleep):
                                  "colour tags not set".format(KIND_LABEL[pid], os.path.basename(target)))
         return
     states = _wait_render(project, [j[0] for j in jobs], sleep=sleep)
+    # Back to where Min was: left on Deliver, take switching (Version Up/Down) failed and the
+    # Alt+Up/Down keys were off (28.12.2026).
+    if back_page and back_page != "deliver":
+        try:
+            session.resolve.OpenPage(back_page)
+        except Exception:
+            pass
     listed = {}
     for info in project.GetRenderJobList() or []:
         listed[info.get("JobId")] = info
