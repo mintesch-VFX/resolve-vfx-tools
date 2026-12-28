@@ -32,6 +32,7 @@ PANEL_MARGIN = 8            # Abstand zum rechten Rand
 STAY_ON_TOP = True          # Panel bleibt ueber dem Resolve-Fenster ...
 ONLY_OVER_RESOLVE = True    # ... aber nur solange Resolve vorne ist (Nuke & Co. liegen dann darueber)
 FOCUS_INTERVAL_MS = 400     # wie oft geprueft wird, welches Programm vorne ist
+ATTACH_TO_RESOLVE = False   # Panel als Owned Window an Resolve haengen (aus, siehe show_panel)
 VERSION_HOTKEYS = True      # Alt+Pfeil hoch/runter = Version Up/Down (wie Nuke Studio), nur solange Resolve
                             # vorne und das Panel offen ist. Ersetzt dort Resolves "Move Clips Up/Down".
 LIVE_INFO = True            # Info zum Clip unter dem Playhead automatisch aktualisieren
@@ -761,7 +762,9 @@ def show_panel(g):
     win.Show()
     helper = None
     if os.name == "nt":
-        attached = focus.attach_now() if (focus is not None and focus.ok) else False
+        # Anhaengen ans Resolve-Fenster (Owned Window) ist aus: danach ging das Panel per X nicht mehr
+        # zu (28.12.2026). Den Fokus macht der Hilfsprozess per SetWindowPos.
+        attached = focus.attach_now() if (ATTACH_TO_RESOLVE and focus is not None and focus.ok) else False
         if VERSION_HOTKEYS or (focus is not None and not attached):
             try:
                 hf = focus if focus is not None else ResolveFocus("VFX")
