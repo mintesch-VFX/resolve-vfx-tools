@@ -375,6 +375,24 @@ def panel_hwnd():
     user32.EnumWindows(proto(cb), 0)
     return found[0] if found else None
 
+# fuscript waits ~10 s after a script before it exits (measured 28.12.2026), and presses in that
+# time were dropped: Alt+Down worked only once. The step runs through this wrapper, which ends
+# the process right away (0.2 s), and presses during a step are queued.
+step = os.path.join(os.path.dirname(stop_file), "vfx_panel_step.py")
+with open(step, "w", encoding="utf-8") as fh:
+    fh.write("import os, sys\n"
+             "try:\n"
+             "    exec(compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec'),\n"
+             "         dict(globals(), __file__=sys.argv[1]))\n"
+             "finally:\n"
+             "    for s in (sys.stdout, sys.stderr):\n"
+             "        try:\n"
+             "            s.flush()\n"
+             "        except Exception:\n"
+             "            pass\n"
+             "    os._exit(0)\n")
+queue = []
+
 resolve = None
 try:
     resolve = bmd.scriptapp("Resolve")
@@ -426,11 +444,13 @@ while not os.path.exists(stop_file) and alive():
         if msg.message == 0x0312:
             user32.keybd_event(0xE8, 0, 0, 0)  # Alt allein loslassen soll kein Menue oeffnen
             user32.keybd_event(0xE8, 0, 2, 0)
-            if proc is None or proc.poll() is not None:
-                script = up if int(msg.wParam) == 1 else down
-                say(os.path.basename(script))
-                with open(log, "a", encoding="utf-8") as out:
-                    proc = subprocess.Popen([fus, script], stdout=out, stderr=out, creationflags=0x08000000)
+            if len(queue) < 8:
+                queue.append(up if int(msg.wParam) == 1 else down)
+    if queue and (proc is None or proc.poll() is not None):
+        script = queue.pop(0)
+        say(os.path.basename(script))
+        with open(log, "a", encoding="utf-8") as out:
+            proc = subprocess.Popen([fus, step, script], stdout=out, stderr=out, creationflags=0x08000000)
     time.sleep(0.05)
 user32.UnregisterHotKey(None, 1)
 user32.UnregisterHotKey(None, 2)
