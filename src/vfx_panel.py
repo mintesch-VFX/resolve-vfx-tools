@@ -13,7 +13,6 @@ weitere Fenster (Export, Copy Cuts, Popups) nie aus einem Event-Handler heraus.
 """
 import json
 import os
-import threading
 import time
 
 from vfx_versions_core import (ResolveSession, find_versions, get_resolve, show_popup, run)  # BUILD:STRIP
@@ -280,33 +279,25 @@ class ResolveFocus(object):
         owner = user32.GetWindow(wintypes.HWND(self.hwnd), 4)  # GW_OWNER
         return bool(owner) and int(owner) == int(main)
 
-    def run_thread(self, stop):
-        """Laeuft in einem eigenen Python-Thread und macht nur Win32-Aufrufe (keine UI- oder
-        Resolve-Aufrufe). ui.Timer feuert in Resolve 21.1.2 nicht (live geprueft 28.12.2026),
-        darum kein Timer. Erst das Panel an Resolve haengen, klappt das nicht, alle 0,4 s pruefen."""
+    def attach_now(self):
+        """Direkt nach win.Show() im Hauptthread: Panel an Resolve haengen. True = erledigt."""
+        if not self.ok:
+            return False
         try:
-            for _i in range(50):
-                if stop.is_set():
-                    return
-                if self.hwnd or self.find():
+            for _i in range(15):
+                if self.find():
                     break
-                stop.wait(0.2)
+                time.sleep(0.1)
             if not self.hwnd:
-                panel_log("Focus: panel window not found, stays on top of everything")
-                return
-            try:
-                if self.own():
-                    panel_log("Focus: panel attached to the Resolve window")
-                    return
-                panel_log("Focus: could not attach to the Resolve window, checking the front program")
-            except Exception as exc:
-                panel_log("Focus: attach failed ({}), checking the front program".format(exc))
-            while not stop.wait(FOCUS_INTERVAL_MS / 1000.0):
-                self.tick()
-                if not self.ok:
-                    return
+                panel_log("Focus: panel window not found")
+                return False
+            if self.own():
+                panel_log("Focus: panel attached to the Resolve window")
+                return True
+            panel_log("Focus: could not attach to the Resolve window, the helper checks the front program")
         except Exception as exc:
-            panel_log("Focus thread ended: {}".format(exc))
+            panel_log("Focus: attach failed ({})".format(exc))
+        return False
 
     def tick(self):
         if not self.ok:
@@ -340,170 +331,163 @@ class ResolveFocus(object):
             panel_log("Focus: off after error {}".format(exc))
 
 
-class VersionHotkeys(object):
-    """Alt+Pfeil hoch/runter fuer Version Up/Down (28.12.2026, Min). Resolve kann Skripten keine
-    Tastenkuerzel geben, darum ein Windows-Hotkey in einem eigenen Thread. Er ist nur angemeldet,
-    solange ein Fenster von Resolve vorne liegt, sonst bekommen andere Programme die Tasten.
-    Ausgefuehrt wird das installierte Skript in einem eigenen fuscript-Prozess, also nie aus diesem
-    Thread heraus (Resolve-API und ExitLoop aus einem zweiten Thread haengen, live geprueft)."""
-    MOD_ALT, MOD_NOREPEAT = 0x0001, 0x4000
-    VK_UP, VK_DOWN = 0x26, 0x28
-    WM_HOTKEY = 0x0312
+HELPER_SOURCE = r"""# VFX Panel helper, written and started by the VFX Panel (fuscript), ends with it.
+# Runs in its own process: Python threads inside Resolve's script host barely get CPU time while
+# the panel waits in RunLoop (28.12.2026), so everything that must run on its own lives here.
+import ctypes, os, subprocess, sys, time
+from ctypes import wintypes
+pid, stop_file, up, down, fus, focus_mode, log = sys.argv[1:8]
+pid = int(pid)
+focus_mode = focus_mode == "1"
+pages = ("edit",)
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
 
-    PAGES = ("edit",)               # nur auf diesen Seiten (28.12.2026, Min: nur im Edit)
-    WATCHER = """# VFX Panel page watcher, written and started by the VFX Panel, ends with it
-import os, sys, time
-import DaVinciResolveScript as dvr
-out, stop = sys.argv[1], sys.argv[2]
-resolve = dvr.scriptapp("Resolve")
-last = None
-while resolve and not os.path.exists(stop):
-    try:
-        page = resolve.GetCurrentPage() or ""
-    except Exception:
-        break
-    if page != last:
-        with open(out, "w") as fh:
-            fh.write(page)
-        last = page
-    time.sleep(0.4)
+def say(text):
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write("{}  {}\n".format(time.strftime("%Y-%m-%d %H:%M:%S"), text))
+
+def pid_of(hwnd):
+    p = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(p))
+    return int(p.value)
+
+def alive():
+    h = kernel32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return False
+    code = wintypes.DWORD(0)
+    kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+    kernel32.CloseHandle(h)
+    return code.value == 259  # STILL_ACTIVE
+
+def panel_hwnd():
+    found = []
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _lp):
+        if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) == 3:
+            buf = ctypes.create_unicode_buffer(4)
+            user32.GetWindowTextW(hwnd, buf, 4)
+            if buf.value == "VFX" and pid_of(hwnd) == pid:
+                found.append(hwnd)
+        return True
+    user32.EnumWindows(proto(cb), 0)
+    return found[0] if found else None
+
+resolve = None
+try:
+    resolve = bmd.scriptapp("Resolve")
+except Exception as exc:
+    say("helper: no Resolve connection ({}), keys on every page".format(exc))
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_uint]
+FLAGS = 0x0001 | 0x0002 | 0x0010
+registered = False
+on_top = None
+page, page_at = None, 0
+proc = None
+msg = wintypes.MSG()
+say("helper: started (Alt+Up/Down on {}, focus {})".format(", ".join(pages), "on" if focus_mode else "off"))
+while not os.path.exists(stop_file) and alive():
+    fg = user32.GetForegroundWindow()
+    front = bool(fg) and pid_of(fg) == pid
+    if focus_mode and front != on_top:
+        hwnd = panel_hwnd()
+        if hwnd:
+            if front:
+                user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, FLAGS)
+            else:
+                user32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, FLAGS)
+                user32.SetWindowPos(hwnd, wintypes.HWND(1), 0, 0, 0, 0, FLAGS)
+            on_top = front
+    want = front
+    if front and resolve is not None:
+        now = time.time()
+        if now - page_at > 0.3:
+            page_at = now
+            try:
+                page = (resolve.GetCurrentPage() or "").lower()
+            except Exception:
+                page = ""
+        # None = ein Resolve-Dialog ist offen (live gesehen): dann keine Tasten abfangen
+        want = page in pages
+    if want != registered:
+        if want:
+            a = user32.RegisterHotKey(None, 1, 0x0001 | 0x4000, 0x26)
+            b = user32.RegisterHotKey(None, 2, 0x0001 | 0x4000, 0x28)
+            if not (a and b):
+                say("helper: Alt+Up/Down taken by another program")
+        else:
+            user32.UnregisterHotKey(None, 1)
+            user32.UnregisterHotKey(None, 2)
+        registered = want
+    while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+        if msg.message == 0x0312:
+            user32.keybd_event(0xE8, 0, 0, 0)  # Alt allein loslassen soll kein Menue oeffnen
+            user32.keybd_event(0xE8, 0, 2, 0)
+            if proc is None or proc.poll() is not None:
+                script = up if int(msg.wParam) == 1 else down
+                say(os.path.basename(script))
+                with open(log, "a", encoding="utf-8") as out:
+                    proc = subprocess.Popen([fus, script], stdout=out, stderr=out, creationflags=0x08000000)
+    time.sleep(0.05)
+user32.UnregisterHotKey(None, 1)
+user32.UnregisterHotKey(None, 2)
+say("helper: ended")
+os._exit(0)  # sonst bleibt fuscript nach dem Skript offen (live gesehen)
 """
 
-    def __init__(self, focus, scripts):
-        self.focus = focus          # ResolveFocus (pid von Resolve)
-        self.scripts = scripts      # {1: Pfad Version Up.py, 2: Pfad Version Down.py}
-        self.proc = None
-        self.registered = False
-        self.watcher = None
+
+class PanelHelper(object):
+    """Startet den Hilfsprozess (Alt+Pfeil fuer Version Up/Down auf der Edit-Seite, notfalls
+    Fokus-Check) und beendet ihn ueber eine Stopp-Datei. Resolve kann Skripten keine Tastenkuerzel
+    geben, und Threads im Panel laufen kaum (28.12.2026), darum ein eigener Prozess."""
+
+    def __init__(self, g, resolve_pid, focus_mode):
         base = os.path.dirname(panel_settings_file())
-        self.page_file = os.path.join(base, "vfx_page.txt")
-        self.stop_file = os.path.join(base, "vfx_page.stop")
-        self.page = None
-        self.page_read = 0
+        self.script = os.path.join(base, "vfx_panel_helper.py")
+        self.stop_file = os.path.join(base, "vfx_panel_helper.stop")
+        self.log = os.path.join(base, "vfx_hotkeys.log")
+        sdir = script_dir(g)
+        self.args = [str(resolve_pid), self.stop_file,
+                     os.path.join(sdir, *ACTION_SCRIPTS["up"].split("/")),
+                     os.path.join(sdir, *ACTION_SCRIPTS["down"].split("/")),
+                     "", "1" if focus_mode else "0", self.log]
+        self.proc = None
 
-    def start_watcher(self):
-        """Die Seite (Edit, Color ...) kann dieser Thread nicht selbst fragen (Resolve-API aus einem
-        zweiten Thread haengt). Ein kleiner fuscript-Prozess fragt sie extern ab und schreibt sie in
-        eine Datei."""
-        import subprocess
-        exe = self.fuscript()
-        if not exe:
-            return
-        base = os.path.dirname(self.page_file)
-        script = os.path.join(base, "vfx_page_watcher.py")
-        for f in (self.stop_file, self.page_file):
-            try:
-                os.remove(f)
-            except OSError:
-                pass
-        with open(script, "w", encoding="utf-8") as fh:
-            fh.write(self.WATCHER)
-        self.watcher = subprocess.Popen([exe, script, self.page_file, self.stop_file],
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                        creationflags=0x08000000)
-
-    def stop_watcher(self):
-        try:
-            open(self.stop_file, "w").close()
-        except OSError:
-            pass
-        if self.watcher is not None:
-            try:
-                self.watcher.wait(2)
-            except Exception:
-                try:
-                    self.watcher.terminate()  # nur den eigenen Watcher
-                except Exception:
-                    pass
-
-    def page_ok(self):
-        if self.watcher is None or (self.watcher.poll() is not None and not os.path.exists(self.stop_file)):
-            if self.watcher is not None:
-                panel_log("Hotkeys: page watcher stopped (exit {}), keys work on every page".format(
-                    self.watcher.poll()))
-                self.watcher = None
-            return True  # ohne Watcher auf allen Seiten
-        now = time.time()
-        if now - self.page_read > 0.3:
-            self.page_read = now
-            try:
-                with open(self.page_file) as fh:
-                    self.page = fh.read().strip().lower()
-            except OSError:
-                self.page = None
-        return self.page in self.PAGES
-
-    def fuscript(self):
+    @staticmethod
+    def fuscript():
         for base in (os.environ.get("RESOLVE_INSTALL_DIR"), os.path.join(
                 os.environ.get("ProgramFiles", r"C:\Program Files"), "Blackmagic Design", "DaVinci Resolve")):
             if base and os.path.isfile(os.path.join(base, "fuscript.exe")):
                 return os.path.join(base, "fuscript.exe")
         return None
 
-    def _set(self, user32, on):
-        if on == self.registered:
-            return
-        if on:
-            ok1 = user32.RegisterHotKey(None, 1, self.MOD_ALT | self.MOD_NOREPEAT, self.VK_UP)
-            ok2 = user32.RegisterHotKey(None, 2, self.MOD_ALT | self.MOD_NOREPEAT, self.VK_DOWN)
-            if not (ok1 and ok2):
-                panel_log("Hotkeys: Alt+Up/Down taken by another program")
-        else:
-            user32.UnregisterHotKey(None, 1)
-            user32.UnregisterHotKey(None, 2)
-        self.registered = on
-
-    def _fire(self, user32, hid):
-        # Alt allein loslassen wuerde sonst Resolves Menue aktivieren: Dummy-Taste dazwischen
-        user32.keybd_event(0xE8, 0, 0, 0)
-        user32.keybd_event(0xE8, 0, 2, 0)
-        if self.proc is not None and self.proc.poll() is None:
-            return  # vorheriger Schritt laeuft noch
-        exe, script = self.fuscript(), self.scripts.get(hid)
-        if not exe or not script or not os.path.isfile(script):
-            panel_log("Hotkeys: fuscript.exe or script missing ({}, {})".format(exe, script))
-            return
+    def start(self):
         import subprocess
-        log = os.path.join(os.path.dirname(panel_settings_file()), "vfx_hotkeys.log")
+        exe = self.fuscript()
+        if not exe:
+            panel_log("Helper: fuscript.exe not found, no Alt+Up/Down")
+            return
+        # alten Helfer (falls noch einer laeuft) beenden lassen
+        open(self.stop_file, "w").close()
+        time.sleep(0.3)
         try:
-            out = open(log, "a", encoding="utf-8")
-            out.write("\n{}  {}\n".format(time.strftime("%Y-%m-%d %H:%M:%S"), os.path.basename(script)))
-            out.flush()
-            self.proc = subprocess.Popen([exe, script], stdout=out, stderr=out,
-                                         creationflags=0x08000000)  # CREATE_NO_WINDOW
-            out.close()
-        except Exception as exc:
-            panel_log("Hotkeys: start failed {}".format(exc))
+            os.remove(self.stop_file)
+        except OSError:
+            pass
+        with open(self.script, "w", encoding="utf-8") as fh:
+            fh.write(HELPER_SOURCE)
+        self.args[4] = exe
+        self.proc = subprocess.Popen([exe, self.script] + self.args, stdout=subprocess.DEVNULL,
+                                     stderr=open(self.log, "a", encoding="utf-8"), creationflags=0x08000000)
+        panel_log("Helper started (Alt+Up/Down = Version Up/Down on the Edit page)")
 
-    def run_thread(self, stop):
+    def stop(self):
         try:
-            import ctypes
-            from ctypes import wintypes
-            user32 = ctypes.windll.user32
-            msg = wintypes.MSG()
-            try:
-                self.start_watcher()
-            except Exception as exc:
-                self.watcher = None
-                panel_log("Hotkeys: no page watcher ({}), keys work on every page".format(exc))
-            panel_log("Hotkeys: Alt+Up/Down = Version Up/Down while Resolve is in front, pages {}".format(
-                "all" if self.watcher is None else ", ".join(self.PAGES)))
-            while not stop.is_set():
-                fg = user32.GetForegroundWindow()
-                pid = self.focus.pid
-                if pid is None and self.focus.find():
-                    pid = self.focus.pid
-                self._set(user32, bool(fg) and pid is not None and self.focus._pid_of(fg) == pid
-                          and self.page_ok())
-                while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):  # PM_REMOVE
-                    if msg.message == self.WM_HOTKEY:
-                        self._fire(user32, int(msg.wParam))
-                stop.wait(0.05)
-            self._set(user32, False)
-        except Exception as exc:
-            panel_log("Hotkeys thread ended: {}".format(exc))
-        finally:
-            self.stop_watcher()
+            open(self.stop_file, "w").close()
+        except OSError:
+            pass
 
 
 def scale_area(area, dpi):
@@ -732,7 +716,6 @@ def show_panel(g):
 
     focus = ResolveFocus("VFX") if (STAY_ON_TOP and ONLY_OVER_RESOLVE) else None
     focus_timer = None  # frueher ui.Timer, der in Resolve nicht feuert; jetzt ein Thread (siehe unten)
-    focus_stop = threading.Event()
 
     def set_enabled(on):
         for bid in button_ids:
@@ -776,16 +759,21 @@ def show_panel(g):
 
     update_info()
     win.Show()
-    if focus is not None and focus.ok:
-        threading.Thread(target=focus.run_thread, args=(focus_stop,), name="VFXPanelFocus",
-                         daemon=True).start()
-    if VERSION_HOTKEYS and os.name == "nt":
-        hk_focus = focus if focus is not None else ResolveFocus("VFX")
-        base = script_dir(g)
-        hotkeys = VersionHotkeys(hk_focus, {1: os.path.join(base, *ACTION_SCRIPTS["up"].split("/")),
-                                            2: os.path.join(base, *ACTION_SCRIPTS["down"].split("/"))})
-        threading.Thread(target=hotkeys.run_thread, args=(focus_stop,), name="VFXPanelHotkeys",
-                         daemon=True).start()
+    helper = None
+    if os.name == "nt":
+        attached = focus.attach_now() if (focus is not None and focus.ok) else False
+        if VERSION_HOTKEYS or (focus is not None and not attached):
+            try:
+                hf = focus if focus is not None else ResolveFocus("VFX")
+                if not hf.pid:
+                    hf.find()
+                if hf.pid:
+                    helper = PanelHelper(g, hf.pid, focus is not None and not attached)
+                    helper.start()
+                else:
+                    panel_log("Helper: Resolve window not found, no Alt+Up/Down")
+            except Exception as exc:
+                panel_log("Helper: start failed {}".format(exc))
     try:
         stray = 0
         while True:
@@ -832,7 +820,8 @@ def show_panel(g):
             cache.data.clear()
             update_info()
     finally:
-        focus_stop.set()
+        if helper is not None:
+            helper.stop()
         if not state.get("window_closed"):
             remember()
             win.Hide()
