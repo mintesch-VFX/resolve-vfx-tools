@@ -33,6 +33,8 @@ PANEL_MARGIN = 8            # Abstand zum rechten Rand
 STAY_ON_TOP = True          # Panel bleibt ueber dem Resolve-Fenster ...
 ONLY_OVER_RESOLVE = True    # ... aber nur solange Resolve vorne ist (Nuke & Co. liegen dann darueber)
 FOCUS_INTERVAL_MS = 400     # wie oft geprueft wird, welches Programm vorne ist
+VERSION_HOTKEYS = True      # Alt+Pfeil hoch/runter = Version Up/Down (wie Nuke Studio), nur solange Resolve
+                            # vorne und das Panel offen ist. Ersetzt dort Resolves "Move Clips Up/Down".
 LIVE_INFO = True            # Info zum Clip unter dem Playhead automatisch aktualisieren
 LIVE_INTERVAL_MS = 1500     # wie oft
 VERSION_CACHE_SEC = 10      # so lange wird ein Versionsordner nicht neu eingelesen (Netzlaufwerk schonen)
@@ -338,6 +340,86 @@ class ResolveFocus(object):
             panel_log("Focus: off after error {}".format(exc))
 
 
+class VersionHotkeys(object):
+    """Alt+Pfeil hoch/runter fuer Version Up/Down (28.12.2026, Min). Resolve kann Skripten keine
+    Tastenkuerzel geben, darum ein Windows-Hotkey in einem eigenen Thread. Er ist nur angemeldet,
+    solange ein Fenster von Resolve vorne liegt, sonst bekommen andere Programme die Tasten.
+    Ausgefuehrt wird das installierte Skript in einem eigenen fuscript-Prozess, also nie aus diesem
+    Thread heraus (Resolve-API und ExitLoop aus einem zweiten Thread haengen, live geprueft)."""
+    MOD_ALT, MOD_NOREPEAT = 0x0001, 0x4000
+    VK_UP, VK_DOWN = 0x26, 0x28
+    WM_HOTKEY = 0x0312
+
+    def __init__(self, focus, scripts):
+        self.focus = focus          # ResolveFocus (pid von Resolve)
+        self.scripts = scripts      # {1: Pfad Version Up.py, 2: Pfad Version Down.py}
+        self.proc = None
+        self.registered = False
+
+    def fuscript(self):
+        for base in (os.environ.get("RESOLVE_INSTALL_DIR"), os.path.join(
+                os.environ.get("ProgramFiles", r"C:\Program Files"), "Blackmagic Design", "DaVinci Resolve")):
+            if base and os.path.isfile(os.path.join(base, "fuscript.exe")):
+                return os.path.join(base, "fuscript.exe")
+        return None
+
+    def _set(self, user32, on):
+        if on == self.registered:
+            return
+        if on:
+            ok1 = user32.RegisterHotKey(None, 1, self.MOD_ALT | self.MOD_NOREPEAT, self.VK_UP)
+            ok2 = user32.RegisterHotKey(None, 2, self.MOD_ALT | self.MOD_NOREPEAT, self.VK_DOWN)
+            if not (ok1 and ok2):
+                panel_log("Hotkeys: Alt+Up/Down taken by another program")
+        else:
+            user32.UnregisterHotKey(None, 1)
+            user32.UnregisterHotKey(None, 2)
+        self.registered = on
+
+    def _fire(self, user32, hid):
+        # Alt allein loslassen wuerde sonst Resolves Menue aktivieren: Dummy-Taste dazwischen
+        user32.keybd_event(0xE8, 0, 0, 0)
+        user32.keybd_event(0xE8, 0, 2, 0)
+        if self.proc is not None and self.proc.poll() is None:
+            return  # vorheriger Schritt laeuft noch
+        exe, script = self.fuscript(), self.scripts.get(hid)
+        if not exe or not script or not os.path.isfile(script):
+            panel_log("Hotkeys: fuscript.exe or script missing ({}, {})".format(exe, script))
+            return
+        import subprocess
+        log = os.path.join(os.path.dirname(panel_settings_file()), "vfx_hotkeys.log")
+        try:
+            out = open(log, "a", encoding="utf-8")
+            out.write("\n{}  {}\n".format(time.strftime("%Y-%m-%d %H:%M:%S"), os.path.basename(script)))
+            out.flush()
+            self.proc = subprocess.Popen([exe, script], stdout=out, stderr=out,
+                                         creationflags=0x08000000)  # CREATE_NO_WINDOW
+            out.close()
+        except Exception as exc:
+            panel_log("Hotkeys: start failed {}".format(exc))
+
+    def run_thread(self, stop):
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            msg = wintypes.MSG()
+            panel_log("Hotkeys: Alt+Up/Down = Version Up/Down while Resolve is in front")
+            while not stop.is_set():
+                fg = user32.GetForegroundWindow()
+                pid = self.focus.pid
+                if pid is None and self.focus.find():
+                    pid = self.focus.pid
+                self._set(user32, bool(fg) and pid is not None and self.focus._pid_of(fg) == pid)
+                while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):  # PM_REMOVE
+                    if msg.message == self.WM_HOTKEY:
+                        self._fire(user32, int(msg.wParam))
+                stop.wait(0.05)
+            self._set(user32, False)
+        except Exception as exc:
+            panel_log("Hotkeys thread ended: {}".format(exc))
+
+
 def scale_area(area, dpi):
     f = 96.0 / (dpi or 96)
     return tuple(int(round(v * f)) for v in area)
@@ -610,6 +692,13 @@ def show_panel(g):
     win.Show()
     if focus is not None and focus.ok:
         threading.Thread(target=focus.run_thread, args=(focus_stop,), name="VFXPanelFocus",
+                         daemon=True).start()
+    if VERSION_HOTKEYS and os.name == "nt":
+        hk_focus = focus if focus is not None else ResolveFocus("VFX")
+        base = script_dir(g)
+        hotkeys = VersionHotkeys(hk_focus, {1: os.path.join(base, *ACTION_SCRIPTS["up"].split("/")),
+                                            2: os.path.join(base, *ACTION_SCRIPTS["down"].split("/"))})
+        threading.Thread(target=hotkeys.run_thread, args=(focus_stop,), name="VFXPanelHotkeys",
                          daemon=True).start()
     try:
         stray = 0
