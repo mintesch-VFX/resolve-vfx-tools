@@ -350,11 +350,88 @@ class VersionHotkeys(object):
     VK_UP, VK_DOWN = 0x26, 0x28
     WM_HOTKEY = 0x0312
 
+    PAGES = ("edit",)               # nur auf diesen Seiten (28.12.2026, Min: nur im Edit)
+    WATCHER = """# VFX Panel page watcher, written and started by the VFX Panel, ends with it
+import os, sys, time
+import DaVinciResolveScript as dvr
+out, stop = sys.argv[1], sys.argv[2]
+resolve = dvr.scriptapp("Resolve")
+last = None
+while resolve and not os.path.exists(stop):
+    try:
+        page = resolve.GetCurrentPage() or ""
+    except Exception:
+        break
+    if page != last:
+        with open(out, "w") as fh:
+            fh.write(page)
+        last = page
+    time.sleep(0.4)
+"""
+
     def __init__(self, focus, scripts):
         self.focus = focus          # ResolveFocus (pid von Resolve)
         self.scripts = scripts      # {1: Pfad Version Up.py, 2: Pfad Version Down.py}
         self.proc = None
         self.registered = False
+        self.watcher = None
+        base = os.path.dirname(panel_settings_file())
+        self.page_file = os.path.join(base, "vfx_page.txt")
+        self.stop_file = os.path.join(base, "vfx_page.stop")
+        self.page = None
+        self.page_read = 0
+
+    def start_watcher(self):
+        """Die Seite (Edit, Color ...) kann dieser Thread nicht selbst fragen (Resolve-API aus einem
+        zweiten Thread haengt). Ein kleiner fuscript-Prozess fragt sie extern ab und schreibt sie in
+        eine Datei."""
+        import subprocess
+        exe = self.fuscript()
+        if not exe:
+            return
+        base = os.path.dirname(self.page_file)
+        script = os.path.join(base, "vfx_page_watcher.py")
+        for f in (self.stop_file, self.page_file):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(self.WATCHER)
+        self.watcher = subprocess.Popen([exe, script, self.page_file, self.stop_file],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        creationflags=0x08000000)
+
+    def stop_watcher(self):
+        try:
+            open(self.stop_file, "w").close()
+        except OSError:
+            pass
+        if self.watcher is not None:
+            try:
+                self.watcher.wait(2)
+            except Exception:
+                try:
+                    self.watcher.terminate()  # nur den eigenen Watcher
+                except Exception:
+                    pass
+
+    def page_ok(self):
+        if self.watcher is None or (self.watcher.poll() is not None and not os.path.exists(self.stop_file)):
+            if self.watcher is not None:
+                panel_log("Hotkeys: page watcher stopped (exit {}), keys work on every page".format(
+                    self.watcher.poll()))
+                self.watcher = None
+            return True  # ohne Watcher auf allen Seiten
+        now = time.time()
+        if now - self.page_read > 0.3:
+            self.page_read = now
+            try:
+                with open(self.page_file) as fh:
+                    self.page = fh.read().strip().lower()
+            except OSError:
+                self.page = None
+        return self.page in self.PAGES
 
     def fuscript(self):
         for base in (os.environ.get("RESOLVE_INSTALL_DIR"), os.path.join(
@@ -404,13 +481,20 @@ class VersionHotkeys(object):
             from ctypes import wintypes
             user32 = ctypes.windll.user32
             msg = wintypes.MSG()
-            panel_log("Hotkeys: Alt+Up/Down = Version Up/Down while Resolve is in front")
+            try:
+                self.start_watcher()
+            except Exception as exc:
+                self.watcher = None
+                panel_log("Hotkeys: no page watcher ({}), keys work on every page".format(exc))
+            panel_log("Hotkeys: Alt+Up/Down = Version Up/Down while Resolve is in front, pages {}".format(
+                "all" if self.watcher is None else ", ".join(self.PAGES)))
             while not stop.is_set():
                 fg = user32.GetForegroundWindow()
                 pid = self.focus.pid
                 if pid is None and self.focus.find():
                     pid = self.focus.pid
-                self._set(user32, bool(fg) and pid is not None and self.focus._pid_of(fg) == pid)
+                self._set(user32, bool(fg) and pid is not None and self.focus._pid_of(fg) == pid
+                          and self.page_ok())
                 while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):  # PM_REMOVE
                     if msg.message == self.WM_HOTKEY:
                         self._fire(user32, int(msg.wParam))
@@ -418,6 +502,8 @@ class VersionHotkeys(object):
             self._set(user32, False)
         except Exception as exc:
             panel_log("Hotkeys thread ended: {}".format(exc))
+        finally:
+            self.stop_watcher()
 
 
 def scale_area(area, dpi):
