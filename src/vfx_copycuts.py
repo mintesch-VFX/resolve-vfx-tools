@@ -22,12 +22,12 @@ def cut_pieces(cuts, refs):
             pieces.append([cp, rp, a, rl + (a - rs), b - a, True])
             covered += b - a
         if covered == 0:
-            problems.append((cp, "kein Referenz-Clip darunter"))
+            problems.append((cp, "no reference clip below"))
         elif covered < ce - cs:
             for p in pieces:
                 if p[0] is cp:
                     p[5] = False
-            problems.append((cp, "Referenz deckt nur {} von {} Frames ab".format(covered, ce - cs)))
+            problems.append((cp, "reference covers only {} of {} frames".format(covered, ce - cs)))
     return pieces, problems
 
 
@@ -51,7 +51,7 @@ def copy_cuts(session, cut_track, ref_track, report):
     cuts = [_span(i) + (i,) for i in (tl.GetItemListInTrack("video", cut_track) or [])]
     refs = [_span(i) + (i,) for i in (tl.GetItemListInTrack("video", ref_track) or [])]
     if not cuts or not refs:
-        report.errors.append("Spur ohne Clips ({} Schnitte, {} Referenz-Clips)".format(len(cuts), len(refs)))
+        report.errors.append("track without clips ({} cuts, {} reference clips)".format(len(cuts), len(refs)))
         return
     pieces, problems = cut_pieces(cuts, refs)
     for cp, why in problems:
@@ -60,11 +60,11 @@ def copy_cuts(session, cut_track, ref_track, report):
         return
     names = _track_names(tl)
     if not tl.AddTrack("video"):
-        report.errors.append("Neue Spur konnte nicht angelegt werden")
+        report.errors.append("Could not create the new track")
         return
     target = tl.GetTrackCount("video")
     tl.SetTrackName("video", target, "{}_cuts".format(names[ref_track - 1]))
-    mode = None  # Resolve: startFrame 0-basiert oder echte Frame-Nummer, wird beim ersten Stueck erkannt
+    mode = None  # (Basis, Zuschlag am Ende), wird beim ersten Stueck erkannt
     for cp, rp, rec, off, length, _full in pieces:
         mpi = rp.GetMediaPoolItem()
         first = 0
@@ -72,11 +72,13 @@ def copy_cuts(session, cut_track, ref_track, report):
             first = int(mpi.GetClipProperty("Start") or 0)
         except Exception:
             first = 0
-        tries = [mode] if mode is not None else ([0, first] if first else [0])
+        # Resolve 21.1.2: startFrame als Frame-Nummer, endFrame exklusiv (live geprueft 15.12.2026)
+        tries = [mode] if mode is not None else [("frame", 0), ("frame", -1), ("zero", 0), ("zero", -1)]
         item = None
-        for base in tries:
+        for kind, extra in tries:
+            base = first if kind == "frame" else 0  # pro Clip, jede Referenz hat ihre eigene erste Frame-Nummer
             res = pool.AppendToTimeline([{"mediaPoolItem": mpi, "startFrame": base + off,
-                                          "endFrame": base + off + length - 1, "mediaType": 1,
+                                          "endFrame": base + off + length + extra, "mediaType": 1,
                                           "trackIndex": target, "recordFrame": rec}]) or []
             cand = res[0] if res else None
             if cand is None:
@@ -84,40 +86,40 @@ def copy_cuts(session, cut_track, ref_track, report):
             ok = int(cand.GetStart()) == rec and int(round(cand.GetLeftOffset() or 0)) == off \
                 and int(round(cand.GetDuration())) == length
             if ok:
-                item, mode = cand, base
+                item, mode = cand, (kind, extra)
                 break
             tl.DeleteClips([cand], False)
         name = clean_clip_name(cp.GetName())
         if item is None:
-            report.errors.append("{}: Stueck nicht angelegt".format(name))
+            report.errors.append("{}: piece not created".format(name))
             continue
         item.SetName(name)
-        report.done.append("{} ({} Frames)".format(name, length))
-    report.info.append("Neue Spur V{} \"{}_cuts\", Referenz V{} bleibt unveraendert\n".format(
+        report.done.append("{} ({} frames)".format(name, length))
+    report.info.append("New track V{} \"{}_cuts\", reference V{} stays unchanged\n".format(
         target, names[ref_track - 1], ref_track))
 
 
 def run_copycuts(g):
     title = "VFX Copy Cuts"
-    report = Report(title, ("Angelegt", "Uebersprungen"))
+    report = Report(title, ("Created", "Skipped"))
     try:
         resolve = get_resolve(g)
         session = ResolveSession(resolve)
         names = _track_names(session.timeline)
         if len(names) < 2:
-            raise RuntimeError("Die Timeline braucht mindestens zwei Videospuren.")
+            raise RuntimeError("The timeline needs at least two video tracks.")
         fu = g.get("fusion") or g.get("fu") or resolve.Fusion()
         ui = fu.UIManager
         disp = g["bmd"].UIDispatcher(ui)
         win = disp.AddWindow({"ID": "VFXCopyCutsWin", "WindowTitle": title, "Geometry": [400, 300, 460, 170]},
                              [ui.VGroup([
-                                 ui.HGroup([ui.Label({"Text": "Schnitte von Spur", "Weight": 0, "MinimumSize": [150, 24]}),
+                                 ui.HGroup([ui.Label({"Text": "Cuts from track", "Weight": 0, "MinimumSize": [150, 24]}),
                                             ui.ComboBox({"ID": "Cuts"})]),
-                                 ui.HGroup([ui.Label({"Text": "auf Referenz-Spur", "Weight": 0, "MinimumSize": [150, 24]}),
+                                 ui.HGroup([ui.Label({"Text": "onto reference track", "Weight": 0, "MinimumSize": [150, 24]}),
                                             ui.ComboBox({"ID": "Ref"})]),
                                  ui.HGroup({"Weight": 0}, [ui.HGap(0, 1),
                                                            ui.Button({"ID": "Go", "Text": "Copy Cuts"}),
-                                                           ui.Button({"ID": "Cancel", "Text": "Abbrechen"})])])])
+                                                           ui.Button({"ID": "Cancel", "Text": "Cancel"})])])])
         it = win.GetItems()
         for i, n in enumerate(names):
             it["Cuts"].AddItem("V{}  {}".format(i + 1, n))
@@ -143,7 +145,7 @@ def run_copycuts(g):
         if not choice:
             return report
         if choice["cut"] == choice["ref"]:
-            raise RuntimeError("Schnitt-Spur und Referenz-Spur muessen verschieden sein.")
+            raise RuntimeError("Cut track and reference track must be different.")
         copy_cuts(session, choice["cut"], choice["ref"], report)
     except Exception as exc:
         report.errors.append(str(exc))

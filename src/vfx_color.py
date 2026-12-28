@@ -71,33 +71,33 @@ def apply_color(project, report, target=None):
     if target is None and os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as fh:
             saved = json.load(fh)
-        report.info.append("Gespeicherter Standard: {}\n".format(path))
+        report.info.append("Saved default: {}\n".format(path))
         order = [k for k, _ in COLOR_TARGET] + [k for k in COLOR_KEYS if k not in dict(COLOR_TARGET)]
         target = [(k, [saved[k]]) for k in order if k in saved and saved[k] not in (None, "")]
     elif target is None:
         target = COLOR_TARGET
     mode = str(_get(project, "colorScienceMode") or "")
     if mode.lower() not in ACES_MODES:
-        report.errors.append("Color Science ist '{}', nicht ACEScct.".format(mode or "?"))
-        report.info.append("Bitte einmal von Hand umstellen: File > Project Settings > Color Management >\n"
-                           "Color Science 'DaVinci ACEScct', speichern, dann dieses Skript erneut ausfuehren.\n"
-                           "(Das Skript stellt die Color Science absichtlich nicht selbst um, Resolve stuerzt dabei ab.)\n")
+        report.errors.append("Color science is '{}', not ACEScct.".format(mode or "?"))
+        report.info.append("Please switch it once by hand: File > Project Settings > Color Management >\n"
+                           "Color Science 'DaVinci ACEScct', save, then run this script again.\n"
+                           "(The script does not switch color science itself on purpose, Resolve crashes when it does.)\n")
         return
     target = [(k, c) for k, c in target if k not in NEVER_SET]
     for key, candidates in target:
         before = _get(project, key)
         if before is not None and str(before).lower() in [str(c).lower() for c in candidates[:1]]:
-            report.skipped.append("{} = {} (war schon so)".format(key, before))
+            report.skipped.append("{} = {} (already set)".format(key, before))
             continue
         hit = next((c for c in candidates if _set(project, key, c)), None)
         if hit is not None:
             report.done.append("{}: {} -> {}".format(key, before, hit))
         else:
-            report.errors.append("{}: keiner der Werte akzeptiert ({}), aktuell: {}".format(
+            report.errors.append("{}: none of the values accepted ({}), current: {}".format(
                 key, " / ".join(candidates), _get(project, key)))
     if report.errors:
-        report.info.append("Fehlende Werte bitte einmal von Hand setzen (Project Settings > Color Management)\n"
-                           "und dann 'VFX Farbe als Standard speichern' ausfuehren.\n")
+        report.info.append("Please set the missing values once by hand (Project Settings > Color Management)\n"
+                           "and then run 'VFX > Color Save as Default'.\n")
 
 
 def save_standard(project, report):
@@ -109,7 +109,7 @@ def save_standard(project, report):
         os.makedirs(folder)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2, ensure_ascii=False)
-    report.info.append("Gespeichert nach {}\n".format(path))
+    report.info.append("Saved to {}\n".format(path))
     report.done += ["{} = {}".format(k, v) for k, v in data.items()]
 
 
@@ -118,18 +118,18 @@ def show_color(project, report):
     report.done += ["{} = {}".format(k, settings.get(k)) for k in COLOR_KEYS if k in settings]
 
 
-COLOR_TITLES = {"apply": "VFX Farbe Setup", "save": "VFX Farbe als Standard speichern", "show": "VFX Farbe anzeigen"}
+COLOR_TITLES = {"apply": "VFX Color Setup", "save": "VFX Color Save as Default", "show": "VFX Color Show"}
 
 
 def run_color(g, mode):
     title = COLOR_TITLES[mode]
-    heads = {"apply": ("Gesetzt", "Unveraendert"), "save": ("Gespeichert", ""), "show": ("Aktuelle Werte", "")}
+    heads = {"apply": ("Set", "Unchanged"), "save": ("Saved", ""), "show": ("Current values", "")}
     report = Report(title, heads[mode])
     try:
         resolve = get_resolve(g)
         project = resolve.GetProjectManager().GetCurrentProject()
         if not project:
-            raise RuntimeError("Kein Projekt offen.")
+            raise RuntimeError("No project open.")
         {"apply": apply_color, "save": save_standard, "show": show_color}[mode](project, report)
         if mode == "apply":
             resolve.GetProjectManager().SaveProject()
