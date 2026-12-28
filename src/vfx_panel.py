@@ -13,6 +13,7 @@ weitere Fenster (Export, Copy Cuts, Popups) nie aus einem Event-Handler heraus.
 """
 import json
 import os
+import threading
 import time
 
 from vfx_versions_core import (ResolveSession, find_versions, get_resolve, show_popup, run)  # BUILD:STRIP
@@ -238,6 +239,72 @@ class ResolveFocus(object):
         if found:
             self.hwnd, self.pid = found[0]
         return self.hwnd
+
+    def resolve_main(self):
+        """Hauptfenster von Resolve: groesstes sichtbares Fenster desselben Prozesses mit
+        "DaVinci Resolve" im Titel."""
+        ctypes, wintypes, user32, _k = self._api()
+        best = []
+        proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def cb(hwnd, _lp):
+            if hwnd != self.hwnd and user32.IsWindowVisible(hwnd) and self._pid_of(hwnd) == self.pid:
+                n = user32.GetWindowTextLengthW(hwnd)
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                if "DaVinci Resolve" in buf.value:
+                    r = wintypes.RECT()
+                    user32.GetWindowRect(hwnd, ctypes.byref(r))
+                    best.append(((r.right - r.left) * (r.bottom - r.top), hwnd))
+            return True
+        user32.EnumWindows(proto(cb), 0)
+        return max(best)[1] if best else None
+
+    def own(self):
+        """Panel an das Resolve-Fenster haengen (Windows "owned window"): es liegt dann immer ueber
+        Resolve, verschwindet mit Resolve hinter anderen Programmen und wird mit Resolve minimiert.
+        Kein Abfragen noetig (28.12.2026, Min: Panel lag trotz Fokus-Check ueber Nuke)."""
+        ctypes, wintypes, user32, _k = self._api()
+        main = self.resolve_main()
+        if not main:
+            return False
+        set_long = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+        set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        set_long(self.hwnd, -8, main)  # GWLP_HWNDPARENT = Owner
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        user32.SetWindowPos(self.hwnd, wintypes.HWND(self.HWND_NOTOPMOST), 0, 0, 0, 0, self.FLAGS)
+        user32.GetWindow.restype = wintypes.HWND
+        owner = user32.GetWindow(wintypes.HWND(self.hwnd), 4)  # GW_OWNER
+        return bool(owner) and int(owner) == int(main)
+
+    def run_thread(self, stop):
+        """Laeuft in einem eigenen Python-Thread und macht nur Win32-Aufrufe (keine UI- oder
+        Resolve-Aufrufe). ui.Timer feuert in Resolve 21.1.2 nicht (live geprueft 28.12.2026),
+        darum kein Timer. Erst das Panel an Resolve haengen, klappt das nicht, alle 0,4 s pruefen."""
+        try:
+            for _i in range(50):
+                if stop.is_set():
+                    return
+                if self.hwnd or self.find():
+                    break
+                stop.wait(0.2)
+            if not self.hwnd:
+                panel_log("Focus: panel window not found, stays on top of everything")
+                return
+            try:
+                if self.own():
+                    panel_log("Focus: panel attached to the Resolve window")
+                    return
+                panel_log("Focus: could not attach to the Resolve window, checking the front program")
+            except Exception as exc:
+                panel_log("Focus: attach failed ({}), checking the front program".format(exc))
+            while not stop.wait(FOCUS_INTERVAL_MS / 1000.0):
+                self.tick()
+                if not self.ok:
+                    return
+        except Exception as exc:
+            panel_log("Focus thread ended: {}".format(exc))
 
     def tick(self):
         if not self.ok:
@@ -496,14 +563,8 @@ def show_panel(g):
         timer = None
 
     focus = ResolveFocus("VFX") if (STAY_ON_TOP and ONLY_OVER_RESOLVE) else None
-    focus_timer = None
-    if focus is not None and focus.ok:
-        try:
-            focus_timer = ui.Timer({"ID": "VFXPanelFocus", "Interval": FOCUS_INTERVAL_MS, "SingleShot": False})
-            disp.On.VFXPanelFocus.Timeout = lambda ev: focus.tick()
-        except Exception as exc:
-            panel_log("No focus timer: {}".format(exc))
-            focus_timer = None
+    focus_timer = None  # frueher ui.Timer, der in Resolve nicht feuert; jetzt ein Thread (siehe unten)
+    focus_stop = threading.Event()
 
     def set_enabled(on):
         for bid in button_ids:
@@ -547,6 +608,9 @@ def show_panel(g):
 
     update_info()
     win.Show()
+    if focus is not None and focus.ok:
+        threading.Thread(target=focus.run_thread, args=(focus_stop,), name="VFXPanelFocus",
+                         daemon=True).start()
     try:
         stray = 0
         while True:
@@ -593,6 +657,7 @@ def show_panel(g):
             cache.data.clear()
             update_info()
     finally:
+        focus_stop.set()
         if not state.get("window_closed"):
             remember()
             win.Hide()

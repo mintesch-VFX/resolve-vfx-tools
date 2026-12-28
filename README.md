@@ -31,7 +31,7 @@ VFX Import, Copy Cuts and the three color scripts.
 
 * At the top it shows the clip under the playhead live: name, track, active version, available versions, and
   orange if there is a newer one ("Live" checkbox, otherwise the "Info" button).
-* The panel stays above Resolve (`STAY_ON_TOP`), but only while Resolve is in front: switch to Nuke or any other program and it goes behind, back in Resolve it is on top again (`ONLY_OVER_RESOLVE`, Windows). It remembers its position when closed
+* The panel stays above Resolve (`STAY_ON_TOP`), but only above Resolve: on Windows it is attached to the Resolve main window (owned window), so it goes behind with Resolve when you switch to Nuke or any other program and is minimized with it (`ONLY_OVER_RESOLVE`). If attaching fails, a background thread checks the front program every 0.4 s. Resolve cannot dock script windows into its pages and has no page-change event, so the panel is opened once per session (Workspace > Scripts > VFX Panel, a keyboard shortcut can be set for it). It remembers its position when closed
   (`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\VFX Tools\vfx_panel.json`) and
   moves back to the right edge if the remembered position is off screen.
 * Docking into the Resolve layout is not possible, Resolve does not allow it for script windows.
